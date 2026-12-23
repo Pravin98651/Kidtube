@@ -93,6 +93,52 @@ export default function SafeVideoPlayer({
     setPlaying(true);
   };
 
+  // Strict WebView navigation blocker for Android/iOS:
+  // Blocks "Watch on YouTube", YouTube logo links, Share, More videos,
+  // end-screen related videos, and external intents (vnd.youtube://, intent://).
+  // Allows ONLY the player host page and the current video's embed URL.
+  const handleShouldStartLoad = useCallback(
+    (request: { url?: string; mainDocumentURL?: string }) => {
+      const url = request.mainDocumentURL || request.url || '';
+      if (!url) return false;
+      if (url === 'about:blank' || url.startsWith('data:')) return true;
+      if (url.startsWith('https://lonelycpp.github.io/react-native-youtube-iframe/')) return true;
+      if (
+        url.startsWith(`https://www.youtube.com/embed/${videoId}`) ||
+        url.startsWith(`https://www.youtube-nocookie.com/embed/${videoId}`)
+      ) {
+        return true;
+      }
+      // Block everything else (youtube.com/watch, youtu.be, intent://, vnd.youtube://, other embeds)
+      return false;
+    },
+    [videoId]
+  );
+
+  // Also block window.open() and external <a> clicks inside the WebView
+  const blockRedirectsScript = `
+    (function() {
+      try {
+        window.open = function() { return null; };
+        document.addEventListener('click', function(e) {
+          var el = e.target;
+          while (el && el.tagName !== 'A') el = el.parentElement;
+          if (el && el.href) {
+            var href = el.href;
+            var isAllowed = href.indexOf('/embed/${videoId}') !== -1 ||
+                            href.indexOf('lonelycpp.github.io/react-native-youtube-iframe') !== -1;
+            if (!isAllowed) {
+              e.preventDefault();
+              e.stopPropagation();
+              return false;
+            }
+          }
+        }, true);
+      } catch (err) {}
+    })();
+    true;
+  `;
+
   let playerWidth: number;
   let playerHeight: number;
 
@@ -159,13 +205,30 @@ export default function SafeVideoPlayer({
             controls: vertical ? false : true,
             loop: vertical,
           }}
+          webViewProps={{
+            setSupportMultipleWindows: false,
+            allowsFullscreenVideo: true,
+            originWhitelist: [
+              'https://lonelycpp.github.io',
+              'https://www.youtube.com',
+              'https://www.youtube-nocookie.com',
+              'about:blank',
+            ],
+            onShouldStartLoadWithRequest: handleShouldStartLoad,
+            onOpenWindow: () => {},
+            injectedJavaScriptBeforeContentLoaded: blockRedirectsScript,
+            injectedJavaScript: blockRedirectsScript,
+          }}
         />
       )}
 
-      {/* TOP BAR blocker only for Shorts */}
-      {vertical && (
+      {/* TOP BAR blocker: full-width on Shorts; left 70% on native regular videos
+          to block title/channel link while keeping top-right Volume/CC/Settings clickable */}
+      {vertical ? (
         <View style={[styles.touchBlocker, { top: 0, left: 0, right: 0, height: 60 }]} />
-      )}
+      ) : Platform.OS !== 'web' ? (
+        <View style={[styles.touchBlocker, { top: 0, left: 0, width: Math.round(playerWidth * 0.7), height: 52 }]} />
+      ) : null}
 
       {/* Center tap-to-pause/play overlay for Shorts */}
       {vertical && !ended && (
@@ -185,9 +248,9 @@ export default function SafeVideoPlayer({
         </TouchableOpacity>
       )}
 
-      {/* Surgical blocker: covers ONLY the "More videos" pill and "YouTube" button
-          in the bottom-right strip, leaving the fullscreen button, scrubber bar,
-          play/pause, volume, CC, and settings fully clickable. */}
+      {/* Surgical blocker: covers ONLY the "More videos" pill and "YouTube" /
+          "Watch on YouTube" button in the bottom-right strip, leaving fullscreen,
+          scrubber bar, play/pause, volume, CC, and settings clickable. */}
       <View
         style={[
           styles.touchBlocker,
@@ -198,11 +261,18 @@ export default function SafeVideoPlayer({
                 width: Math.round(playerWidth * 0.55),
                 height: Math.round(playerHeight * 0.22),
               }
-            : {
+            : Platform.OS === 'web'
+            ? {
                 bottom: 0,
                 right: 0,
                 width: Math.round(playerWidth * 0.43),
                 height: Math.round(playerHeight * 0.125),
+              }
+            : {
+                bottom: 0,
+                right: 0,
+                width: Math.round(playerWidth * 0.52),
+                height: Math.round(playerHeight * 0.18),
               },
         ]}
       />
