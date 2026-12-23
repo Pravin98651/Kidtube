@@ -1,12 +1,26 @@
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, SafeAreaView, TouchableOpacity, Image, Platform, ActivityIndicator, FlatList, Dimensions, TextInput, KeyboardAvoidingView, ScrollView } from 'react-native';
+import {
+  StyleSheet,
+  Text,
+  View,
+  SafeAreaView,
+  TouchableOpacity,
+  Image,
+  Platform,
+  ActivityIndicator,
+  FlatList,
+  TextInput,
+  KeyboardAvoidingView,
+  ScrollView,
+  LayoutChangeEvent,
+  ViewToken,
+} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import SafeVideoPlayer from './components/SafeVideoPlayer';
 import MathTollbooth from './components/MathTollbooth';
-import { useState, useEffect, useRef, memo, useCallback } from 'react';
+import { useState, useEffect, useRef, memo, useCallback, useMemo } from 'react';
 import { useApi } from './hooks/useApi';
-
-const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get('window');
 
 interface Video {
   videoId: string;
@@ -16,47 +30,100 @@ interface Video {
   thumbnail?: string;
   publishedAt?: string;
   duration?: number;
+  isShort?: boolean;
 }
 
-const getThumbnailUrl = (video: Video) => {
+const getThumbnailUrl = (video: Video, size: 'small' | 'medium' | 'large' = 'medium') => {
   if (video.thumbnail) return video.thumbnail;
   if (video.thumbnails) {
-    return video.thumbnails.maxres?.url || 
-           video.thumbnails.high?.url || 
-           video.thumbnails.medium?.url || 
-           video.thumbnails.default?.url ||
-           '';
+    if (size === 'small') {
+      return (
+        video.thumbnails.medium?.url ||
+        video.thumbnails.default?.url ||
+        video.thumbnails.high?.url ||
+        ''
+      );
+    }
+    if (size === 'medium') {
+      return (
+        video.thumbnails.high?.url ||
+        video.thumbnails.medium?.url ||
+        video.thumbnails.default?.url ||
+        ''
+      );
+    }
+    return (
+      video.thumbnails.maxres?.url ||
+      video.thumbnails.high?.url ||
+      video.thumbnails.medium?.url ||
+      video.thumbnails.default?.url ||
+      ''
+    );
   }
   return 'https://via.placeholder.com/640x360.png?text=No+Thumbnail';
 };
 
-// Memoized Video Card for performance (Home Feed)
-const VideoCard = memo(({ video, onPress }: { video: Video, onPress: () => void }) => {
+const formatDuration = (secs?: number) => {
+  if (!secs || secs <= 0) return '';
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+};
+
+const formatRelativeTime = (isoDate?: string) => {
+  if (!isoDate) return 'Recent';
+  const diffMs = Date.now() - new Date(isoDate).getTime();
+  if (Number.isNaN(diffMs) || diffMs < 0) return 'Recent';
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 60) return `${Math.max(1, mins)}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 5) return `${weeks}w ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}mo ago`;
+  return `${Math.floor(days / 365)}y ago`;
+};
+
+const isShortVideo = (v: Video) =>
+  Boolean(v.isShort) ||
+  (typeof v.duration === 'number' && v.duration > 0 && v.duration <= 61) ||
+  /#shorts?\b/i.test(v.title || '');
+
+// Memoized Video Card (YouTube Home Feed)
+const VideoCard = memo(({ video, onPress }: { video: Video; onPress: () => void }) => {
+  const durationLabel = formatDuration(video.duration);
   return (
     <TouchableOpacity style={styles.videoCard} onPress={onPress} activeOpacity={0.9}>
-      <Image source={{ uri: getThumbnailUrl(video) }} style={styles.thumbnail} resizeMode="cover" />
-      {video.duration ? (
-        <View style={styles.durationBadge}>
-          <Text style={styles.durationText}>
-            {video.duration >= 3600 ? `${Math.floor(video.duration / 3600)}:` : ''}
-            {Math.floor((video.duration % 3600) / 60)}:
-            {(video.duration % 60).toString().padStart(2, '0')}
-          </Text>
-        </View>
-      ) : null}
+      <View style={styles.thumbnailWrapper}>
+        <Image source={{ uri: getThumbnailUrl(video) }} style={styles.thumbnail} resizeMode="cover" />
+        {durationLabel ? (
+          <View style={styles.durationBadge}>
+            <Text style={styles.durationText}>{durationLabel}</Text>
+          </View>
+        ) : null}
+      </View>
       <View style={styles.videoDetailsContainer}>
-        <Image 
-          source={{ uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(video.channelTitle)}&background=random&color=fff&rounded=true` }} 
-          style={styles.channelAvatar} 
+        <Image
+          source={{
+            uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(video.channelTitle)}&background=random&color=fff&rounded=true`,
+          }}
+          style={styles.channelAvatar}
         />
         <View style={styles.videoTextContainer}>
-          <Text style={styles.videoTitle} numberOfLines={2}>{video.title}</Text>
-          <Text style={styles.videoSubtitle}>
-            {video.channelTitle} • {video.publishedAt ? new Date(video.publishedAt).toLocaleDateString() : 'Recent'}
+          <Text style={styles.videoTitle} numberOfLines={2}>
+            {video.title}
+          </Text>
+          <Text style={styles.videoSubtitle} numberOfLines={1}>
+            {video.channelTitle} • {formatRelativeTime(video.publishedAt)}
           </Text>
         </View>
-        <View style={styles.menuDots}>
-          <View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} />
+        <View style={styles.menuDotsBtn}>
+          <Ionicons name="ellipsis-vertical" size={18} color="#606060" />
         </View>
       </View>
     </TouchableOpacity>
@@ -64,39 +131,89 @@ const VideoCard = memo(({ video, onPress }: { video: Video, onPress: () => void 
 });
 VideoCard.displayName = 'VideoCard';
 
+// Compact horizontal card for "Up Next" in Watch mode
+const UpNextCard = memo(({ video, onPress }: { video: Video; onPress: () => void }) => {
+  const durationLabel = formatDuration(video.duration);
+  return (
+    <TouchableOpacity style={styles.upNextCard} onPress={onPress} activeOpacity={0.85}>
+      <View style={styles.upNextThumbWrap}>
+        <Image source={{ uri: getThumbnailUrl(video, 'small') }} style={styles.upNextThumb} resizeMode="cover" />
+        {durationLabel ? (
+          <View style={styles.upNextDurationBadge}>
+            <Text style={styles.durationText}>{durationLabel}</Text>
+          </View>
+        ) : null}
+      </View>
+      <View style={styles.upNextInfo}>
+        <Text style={styles.upNextTitle} numberOfLines={2}>
+          {video.title}
+        </Text>
+        <Text style={styles.upNextMeta} numberOfLines={1}>
+          {video.channelTitle} • {formatRelativeTime(video.publishedAt)}
+        </Text>
+      </View>
+    </TouchableOpacity>
+  );
+});
+UpNextCard.displayName = 'UpNextCard';
+
+type TabName = 'Home' | 'Shorts' | 'Subs' | 'You';
+
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
-  
+
   // Settings & Gamification
   const [disableShorts, setDisableShorts] = useState(false);
   const [educationalTollbooth, setEducationalTollbooth] = useState(false);
   const [videosWatchedCount, setVideosWatchedCount] = useState(0);
   const [showTollbooth, setShowTollbooth] = useState(false);
-  
+
   // Child Profiles State
   const [children, setChildren] = useState<any[]>([]);
   const [selectedChild, setSelectedChild] = useState<any | null>(null);
   const [timeSpentToday, setTimeSpentToday] = useState(0);
 
-  const [activeVideo, setActiveVideo] = useState<string | null>(null);
+  // Navigation & Player State
+  const [activeVideo, setActiveVideo] = useState<Video | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
-  const [currentTab, setCurrentTab] = useState<'Home' | 'Shorts'>('Home');
+  const [subsChannelFilter, setSubsChannelFilter] = useState<string>('All');
+  const [currentTab, setCurrentTab] = useState<TabName>('Home');
   const [playingShortId, setPlayingShortId] = useState<string | null>(null);
-  
+  const [currentShortIndex, setCurrentShortIndex] = useState(0);
+  const [shortsMuted, setShortsMuted] = useState(false);
+
+  // Search & Interactive Likes
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+
+  // Data
   const [videos, setVideos] = useState<Video[]>([]);
   const [categories, setCategories] = useState<string[]>(['All']);
+  const [watchHistory, setWatchHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+
+  // Shorts viewport measurement for exact 1:1 paging
+  const [shortsViewport, setShortsViewport] = useState({ width: 400, height: 640 });
+  const shortsListRef = useRef<FlatList<Video>>(null);
+  const loggedShortsRef = useRef<Set<string>>(new Set());
+  const currentShortIndexRef = useRef(0);
+  const wheelLockRef = useRef(false);
+  useEffect(() => {
+    currentShortIndexRef.current = currentShortIndex;
+  }, [currentShortIndex]);
 
   // Override State
   const [overrideUnlocked, setOverrideUnlocked] = useState(false);
   const [showOverrideInput, setShowOverrideInput] = useState(false);
   const [overridePassword, setOverridePassword] = useState('');
 
-  const baseUrl = 'https://kidtube-almy.onrender.com'; // kept for login handler below
+  const baseUrl = process.env.EXPO_PUBLIC_BACKEND_URL || 'https://kidtube-almy.onrender.com';
   const api = useApi();
 
   // INITIAL LOAD
@@ -123,7 +240,7 @@ export default function App() {
       if (childrenData) {
         setChildren(childrenData);
       } else {
-        handleLogout(); // token is invalid
+        handleLogout();
       }
     };
     fetchInitialData();
@@ -132,9 +249,8 @@ export default function App() {
   // FETCH CHILD-SPECIFIC DATA
   useEffect(() => {
     if (!token || !selectedChild) return;
-    
+
     const fetchVideos = async () => {
-      // Load from cache first for instant UI
       try {
         const cachedVids = await AsyncStorage.getItem(`kidtube_cached_videos_${selectedChild.id}`);
         if (cachedVids) {
@@ -146,29 +262,44 @@ export default function App() {
       } catch (e) {}
 
       setLoading(true);
-      const vids = await api.getVideos(selectedChild.id);
+      const [vids, hist] = await Promise.all([
+        api.getVideos(selectedChild.id),
+        api.getHistory(selectedChild.id),
+      ]);
       if (vids) {
         setVideos(vids);
         AsyncStorage.setItem(`kidtube_cached_videos_${selectedChild.id}`, JSON.stringify(vids));
         const uniqueChannelTitles = Array.from(new Set(vids.map((v: any) => v.channelTitle))).filter(Boolean);
         setCategories(['All', ...uniqueChannelTitles] as string[]);
       }
+      if (hist) {
+        setWatchHistory(hist);
+      }
       setLoading(false);
     };
 
     fetchVideos();
 
-    // Initialize today's screen time from storage
     const today = new Date().toISOString().split('T')[0];
-    AsyncStorage.getItem(`timeSpent_${selectedChild.id}_${today}`).then(val => {
+    AsyncStorage.getItem(`timeSpent_${selectedChild.id}_${today}`).then((val) => {
       setTimeSpentToday(val ? parseInt(val, 10) : 0);
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, selectedChild?.id]);
 
-  // SCREEN TIME TRACKING LOOP (fixed stale closure via useRef)
+  // If Shorts get disabled while on Shorts tab, return to Home
+  useEffect(() => {
+    if (disableShorts && currentTab === 'Shorts') {
+      setCurrentTab('Home');
+      setPlayingShortId(null);
+    }
+  }, [disableShorts, currentTab]);
+
+  // SCREEN TIME TRACKING LOOP
   const timeSpentTodayRef = useRef(timeSpentToday);
-  useEffect(() => { timeSpentTodayRef.current = timeSpentToday; }, [timeSpentToday]);
+  useEffect(() => {
+    timeSpentTodayRef.current = timeSpentToday;
+  }, [timeSpentToday]);
 
   useEffect(() => {
     if (!selectedChild) return;
@@ -179,13 +310,12 @@ export default function App() {
       setTimeSpentToday(next);
       const today = new Date().toISOString().split('T')[0];
       AsyncStorage.setItem(`timeSpent_${childId}_${today}`, String(next));
-    }, 60000); // 1 minute
+    }, 60000);
     return () => clearInterval(interval);
   }, [selectedChild?.id]);
 
   const isLocked = () => {
     if (!selectedChild) return false;
-    // dailyLimitMins === 0 means unlimited — only lock if limit is explicitly set (> 0)
     if (selectedChild.dailyLimitMins > 0 && timeSpentToday >= selectedChild.dailyLimitMins) return true;
     if (selectedChild.bedtime && selectedChild.bedtime.length === 5) {
       const now = new Date();
@@ -203,35 +333,60 @@ export default function App() {
       const res = await fetch(`${baseUrl}/api/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       await AsyncStorage.setItem('kidtube_token', data.token);
       setToken(data.token);
-    } catch (err: any) { setLoginError(err.message); } 
-    finally { setIsLoggingIn(false); }
-  };
-
-  const logHistory = async (video: Video) => {
-    if (!selectedChild) return;
-    await api.logHistory(selectedChild.id, {
-      videoId: video.videoId,
-      title: video.title,
-      channelTitle: video.channelTitle,
-      thumbnail: getThumbnailUrl(video),
-    });
-  };
-
-  const handleVideoSelect = (video: Video) => {
-    setActiveVideo(video.videoId);
-    logHistory(video);
-    if (educationalTollbooth) {
-      const newCount = videosWatchedCount + 1;
-      setVideosWatchedCount(newCount);
-      if (newCount >= 3) setShowTollbooth(true);
+    } catch (err: any) {
+      setLoginError(err.message);
+    } finally {
+      setIsLoggingIn(false);
     }
   };
+
+  const logHistory = useCallback(
+    async (video: Video) => {
+      if (!selectedChild) return;
+      const entry = {
+        videoId: video.videoId,
+        title: video.title,
+        channelTitle: video.channelTitle,
+        thumbnail: getThumbnailUrl(video),
+        timestamp: new Date().toISOString(),
+      };
+      setWatchHistory((prev) => [entry, ...prev.filter((h) => h.videoId !== video.videoId)].slice(0, 50));
+      await api.logHistory(selectedChild.id, {
+        videoId: video.videoId,
+        title: video.title,
+        channelTitle: video.channelTitle,
+        thumbnail: getThumbnailUrl(video),
+      });
+    },
+    [selectedChild, api]
+  );
+
+  const trackWatchForTollbooth = useCallback(() => {
+    if (educationalTollbooth) {
+      setVideosWatchedCount((prev) => {
+        const next = prev + 1;
+        if (next >= 3) setShowTollbooth(true);
+        return next;
+      });
+    }
+  }, [educationalTollbooth]);
+
+  const handleVideoSelect = useCallback(
+    (video: Video) => {
+      setPlayingShortId(null);
+      setCurrentTab('Home');
+      setActiveVideo(video);
+      logHistory(video);
+      trackWatchForTollbooth();
+    },
+    [logHistory, trackWatchForTollbooth]
+  );
 
   const handleTollboothSuccess = async () => {
     setShowTollbooth(false);
@@ -242,32 +397,240 @@ export default function App() {
     await api.awardStars(selectedChild.id, 10);
   };
 
-  const renderHomeItem = useCallback(({ item }: { item: Video }) => (
-    <VideoCard video={item} onPress={() => handleVideoSelect(item)} />
-  ), [handleVideoSelect]);
+  const toggleLike = (videoId: string) => {
+    setLikedIds((prev) => ({ ...prev, [videoId]: !prev[videoId] }));
+  };
 
-  const renderShortItem = useCallback(({ item: video }: { item: Video }) => (
-    <View style={styles.shortCard}>
-      <Image source={{ uri: getThumbnailUrl(video) }} style={StyleSheet.absoluteFill} resizeMode="cover" blurRadius={3} />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.4)' }]} />
-      {playingShortId === video.videoId ? (
-        <View style={styles.shortPlayerWrapper}>
-          <SafeVideoPlayer videoId={video.videoId} vertical={true} />
+  const toggleSave = (videoId: string) => {
+    setSavedIds((prev) => ({ ...prev, [videoId]: !prev[videoId] }));
+  };
+
+  const shortsVideos = useMemo(
+    () => (disableShorts ? [] : videos.filter((v) => isShortVideo(v))),
+    [disableShorts, videos]
+  );
+  const regularVideos = useMemo(() => videos.filter((v) => !isShortVideo(v)), [videos]);
+
+  const filteredHomeVideos = useMemo(() => {
+    let list = selectedCategory === 'All' ? regularVideos : regularVideos.filter((v) => v.channelTitle === selectedCategory);
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      list = list.filter(
+        (v) => v.title.toLowerCase().includes(q) || v.channelTitle.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [regularVideos, selectedCategory, searchQuery]);
+
+  const filteredSubsVideos = useMemo(() => {
+    const pool = disableShorts ? regularVideos : videos;
+    return subsChannelFilter === 'All' ? pool : pool.filter((v) => v.channelTitle === subsChannelFilter);
+  }, [disableShorts, regularVideos, videos, subsChannelFilter]);
+
+  const openShortAtIndex = useCallback(
+    (index: number) => {
+      if (shortsVideos.length === 0) return;
+      const safeIndex = Math.max(0, Math.min(index, shortsVideos.length - 1));
+      const target = shortsVideos[safeIndex];
+      setActiveVideo(null);
+      setCurrentTab('Shorts');
+      setCurrentShortIndex(safeIndex);
+      setPlayingShortId(target.videoId);
+      if (!loggedShortsRef.current.has(target.videoId)) {
+        loggedShortsRef.current.add(target.videoId);
+        logHistory(target);
+      }
+      setTimeout(() => {
+        shortsListRef.current?.scrollToIndex({ index: safeIndex, animated: false });
+      }, 60);
+    },
+    [shortsVideos, logHistory]
+  );
+
+  const handleShortsTab = () => {
+    setActiveVideo(null);
+    setCurrentTab('Shorts');
+    if (shortsVideos.length > 0) {
+      const target = shortsVideos[currentShortIndex] || shortsVideos[0];
+      setPlayingShortId(target.videoId);
+      if (!loggedShortsRef.current.has(target.videoId)) {
+        loggedShortsRef.current.add(target.videoId);
+        logHistory(target);
+      }
+    }
+  };
+
+  const scrollToShort = useCallback(
+    (targetIdx: number) => {
+      if (shortsVideos.length === 0) return;
+      const safeIdx = Math.max(0, Math.min(targetIdx, shortsVideos.length - 1));
+      if (safeIdx === currentShortIndexRef.current && playingShortId === shortsVideos[safeIdx]?.videoId) return;
+      currentShortIndexRef.current = safeIdx;
+      setCurrentShortIndex(safeIdx);
+      const target = shortsVideos[safeIdx];
+      setPlayingShortId(target.videoId);
+      shortsListRef.current?.scrollToIndex({ index: safeIdx, animated: true });
+      if (!loggedShortsRef.current.has(target.videoId)) {
+        loggedShortsRef.current.add(target.videoId);
+        logHistory(target);
+        trackWatchForTollbooth();
+      }
+    },
+    [shortsVideos, playingShortId, logHistory, trackWatchForTollbooth]
+  );
+
+  // Keyboard (ArrowDown/ArrowUp) & mouse-wheel snapping on Web for real YouTube Shorts feel
+  useEffect(() => {
+    if (Platform.OS !== 'web' || currentTab !== 'Shorts' || shortsVideos.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        scrollToShort(currentShortIndexRef.current + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        scrollToShort(currentShortIndexRef.current - 1);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) < 25) return;
+      e.preventDefault();
+      if (wheelLockRef.current) return;
+      wheelLockRef.current = true;
+      scrollToShort(currentShortIndexRef.current + (e.deltaY > 0 ? 1 : -1));
+      setTimeout(() => {
+        wheelLockRef.current = false;
+      }, 450);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('wheel', onWheel);
+    };
+  }, [currentTab, shortsVideos.length, scrollToShort]);
+
+  const onShortsViewableItemsChanged = useRef(
+    ({ viewableItems }: { viewableItems: ViewToken[] }) => {
+      if (viewableItems && viewableItems.length > 0) {
+        const first = viewableItems[0];
+        if (first.index !== null && first.index !== undefined && first.item) {
+          const item = first.item as Video;
+          currentShortIndexRef.current = first.index;
+          setCurrentShortIndex(first.index);
+          setPlayingShortId(item.videoId);
+          if (!loggedShortsRef.current.has(item.videoId)) {
+            loggedShortsRef.current.add(item.videoId);
+            logHistory(item);
+            trackWatchForTollbooth();
+          }
+        }
+      }
+    }
+  ).current;
+
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 60 }).current;
+
+  const onShortsLayout = (e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      setShortsViewport({ width, height });
+    }
+  };
+
+  const renderHomeItem = useCallback(
+    ({ item }: { item: Video }) => <VideoCard video={item} onPress={() => handleVideoSelect(item)} />,
+    [handleVideoSelect]
+  );
+
+  const renderShortItem = useCallback(
+    ({ item: video, index }: { item: Video; index: number }) => {
+      const isPlaying = playingShortId === video.videoId;
+      const isLiked = Boolean(likedIds[video.videoId]);
+      return (
+        <View
+          style={[
+            styles.shortCard,
+            { width: shortsViewport.width, height: shortsViewport.height },
+          ]}
+        >
+          <Image
+            source={{ uri: getThumbnailUrl(video) }}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+            blurRadius={isPlaying ? 12 : 2}
+          />
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.45)' }]} />
+
+          {isPlaying ? (
+            <View style={styles.shortPlayerWrapper}>
+              <SafeVideoPlayer
+                videoId={video.videoId}
+                autoplay={true}
+                vertical={true}
+                mute={shortsMuted}
+                containerWidth={shortsViewport.width}
+                containerHeight={shortsViewport.height}
+              />
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={styles.shortPlayButton}
+              onPress={() => scrollToShort(index)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.shortPlayIcon}>
+                <Ionicons name="play" size={32} color="#FFFFFF" style={{ marginLeft: 4 }} />
+              </View>
+            </TouchableOpacity>
+          )}
+
+          {/* Right-side YouTube Shorts action rail */}
+          <View style={styles.shortActionRail}>
+            <TouchableOpacity style={styles.shortActionBtn} onPress={() => toggleLike(video.videoId)}>
+              <Ionicons name={isLiked ? 'thumbs-up' : 'thumbs-up-outline'} size={28} color={isLiked ? '#FF0000' : '#FFFFFF'} />
+              <Text style={styles.shortActionLabel}>{isLiked ? 'Liked' : 'Like'}</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.shortActionBtn} onPress={() => setShortsMuted((m) => !m)}>
+              <Ionicons name={shortsMuted ? 'volume-mute' : 'volume-high'} size={26} color="#FFFFFF" />
+              <Text style={styles.shortActionLabel}>{shortsMuted ? 'Muted' : 'Sound'}</Text>
+            </TouchableOpacity>
+
+            {index > 0 && (
+              <TouchableOpacity style={styles.shortNavArrow} onPress={() => scrollToShort(index - 1)}>
+                <Ionicons name="chevron-up" size={24} color="#FFFFFF" />
+              </TouchableOpacity>
+            )}
+            {index < shortsVideos.length - 1 && (
+              <TouchableOpacity style={styles.shortNavArrow} onPress={() => scrollToShort(index + 1)}>
+                <Ionicons name="chevron-down" size={24} color="#FFFFFF" />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Bottom-left metadata overlay */}
+          <View style={styles.shortOverlay} pointerEvents="none">
+            <View style={styles.shortChannelRow}>
+              <Image
+                source={{
+                  uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(video.channelTitle)}&background=random&color=fff&rounded=true&size=64`,
+                }}
+                style={styles.shortChannelAvatar}
+              />
+              <Text style={styles.shortSubtitle}>@{video.channelTitle.replace(/\s+/g, '')}</Text>
+              <View style={styles.shortSubscribedPill}>
+                <Text style={styles.shortSubscribedPillText}>Subscribed</Text>
+              </View>
+            </View>
+            <Text style={styles.shortTitle} numberOfLines={2}>
+              {video.title}
+            </Text>
+          </View>
         </View>
-      ) : (
-        <TouchableOpacity style={styles.shortPlayButton} onPress={() => setPlayingShortId(video.videoId)} activeOpacity={0.8}>
-          <View style={styles.shortPlayIcon}><View style={styles.shortPlayTriangle} /></View>
-        </TouchableOpacity>
-      )}
-      <View style={styles.shortOverlay}>
-        <Text style={styles.shortTitle} numberOfLines={2}>{video.title}</Text>
-        <View style={styles.shortChannelRow}>
-          <Image source={{ uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(video.channelTitle)}&background=random&color=fff&rounded=true&size=32` }} style={styles.shortChannelAvatar} />
-          <Text style={styles.shortSubtitle}>{video.channelTitle}</Text>
-        </View>
-      </View>
-    </View>
-  ), [playingShortId]);
+      );
+    },
+    [playingShortId, likedIds, shortsMuted, shortsViewport, shortsVideos.length, scrollToShort]
+  );
 
   const handleLogout = async () => {
     await AsyncStorage.removeItem('kidtube_token');
@@ -280,13 +643,27 @@ export default function App() {
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.loginContainer}>
         <View style={styles.loginCard}>
           <View style={styles.logoContainer}>
-            <View style={styles.youtubeIcon}><View style={styles.playTriangle} /></View>
+            <View style={styles.youtubeIcon}>
+              <Ionicons name="play" size={12} color="#FFFFFF" style={{ marginLeft: 1 }} />
+            </View>
             <Text style={styles.headerTitle}>KidTube Login</Text>
           </View>
           <Text style={styles.loginSubtitle}>Parent authentication required</Text>
           {loginError ? <Text style={styles.errorText}>{loginError}</Text> : null}
-          <TextInput style={styles.input} placeholder="Parent Email" value={email} onChangeText={setEmail} autoCapitalize="none" />
-          <TextInput style={styles.input} placeholder="Device Password" value={password} onChangeText={setPassword} secureTextEntry />
+          <TextInput
+            style={styles.input}
+            placeholder="Parent Email"
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+          />
+          <TextInput
+            style={styles.input}
+            placeholder="Device Password"
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry
+          />
           <TouchableOpacity style={styles.loginBtn} onPress={handleLogin} disabled={isLoggingIn}>
             <Text style={styles.loginBtnText}>{isLoggingIn ? 'Logging in...' : 'Link Device'}</Text>
           </TouchableOpacity>
@@ -301,15 +678,23 @@ export default function App() {
       <SafeAreaView style={styles.profileContainer}>
         <View style={styles.profileHeader}>
           <Text style={styles.profileTitle}>Who's Watching?</Text>
-          <TouchableOpacity onPress={handleLogout}><Text style={styles.logoutText}>Logout</Text></TouchableOpacity>
+          <TouchableOpacity onPress={handleLogout}>
+            <Text style={styles.logoutText}>Logout</Text>
+          </TouchableOpacity>
         </View>
         {children.length === 0 ? (
-          <Text style={styles.emptyText}>No profiles found. Create one in the Parent Dashboard!</Text>
+          <Text style={styles.emptyTextLight}>No profiles found. Create one in the Parent Dashboard!</Text>
         ) : (
           <View style={styles.profilesGrid}>
-            {children.map(child => (
-              <TouchableOpacity key={child.id} style={styles.profileCard} onPress={() => setSelectedChild(child)}>
-                <View style={styles.profileAvatar}><Text style={styles.profileAvatarText}>👦</Text></View>
+            {children.map((child) => (
+              <TouchableOpacity
+                key={child.id}
+                style={styles.profileCard}
+                onPress={() => setSelectedChild(child)}
+              >
+                <View style={styles.profileAvatar}>
+                  <Ionicons name="happy-outline" size={48} color="#FFFFFF" />
+                </View>
                 <Text style={styles.profileName}>{child.name}</Text>
               </TouchableOpacity>
             ))}
@@ -319,15 +704,13 @@ export default function App() {
     );
   }
 
-  // Parent Override Handlers
-
   const handleOverrideUnlock = async () => {
     if (!overridePassword) return;
     try {
       const res = await fetch(`${baseUrl}/api/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password: overridePassword })
+        body: JSON.stringify({ email, password: overridePassword }),
       });
       if (res.ok) {
         setOverrideUnlocked(true);
@@ -345,12 +728,12 @@ export default function App() {
   if (isLocked() && !overrideUnlocked) {
     return (
       <View style={styles.sleepContainer}>
-        <Text style={styles.sleepIcon}>😴</Text>
+        <Ionicons name="moon" size={72} color="#FBBF24" style={{ marginBottom: 20 }} />
         <Text style={styles.sleepTitle}>Time to Rest!</Text>
         <Text style={styles.sleepSubtitle}>You've reached your screen time limit or it's past bedtime.</Text>
-        
+
         {showOverrideInput ? (
-          <View style={{ width: '80%', marginTop: 20 }}>
+          <View style={{ width: '80%', maxWidth: 340, marginTop: 20 }}>
             <TextInput
               style={styles.input}
               placeholder="Parent Password"
@@ -361,17 +744,23 @@ export default function App() {
             <TouchableOpacity style={styles.loginBtn} onPress={handleOverrideUnlock}>
               <Text style={styles.loginBtnText}>Unlock</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={{ marginTop: 10 }} onPress={() => setShowOverrideInput(false)}>
-              <Text style={{ textAlign: 'center', color: '#666' }}>Cancel</Text>
+            <TouchableOpacity style={{ marginTop: 12 }} onPress={() => setShowOverrideInput(false)}>
+              <Text style={{ textAlign: 'center', color: '#9CA3AF' }}>Cancel</Text>
             </TouchableOpacity>
           </View>
         ) : (
           <>
-            <TouchableOpacity style={styles.switchProfileBtn} onPress={() => { setSelectedChild(null); setOverrideUnlocked(false); }}>
+            <TouchableOpacity
+              style={styles.switchProfileBtn}
+              onPress={() => {
+                setSelectedChild(null);
+                setOverrideUnlocked(false);
+              }}
+            >
               <Text style={styles.switchProfileText}>Switch Profile</Text>
             </TouchableOpacity>
             <TouchableOpacity style={{ marginTop: 20 }} onPress={() => setShowOverrideInput(true)}>
-              <Text style={{ textAlign: 'center', color: '#999', fontSize: 12 }}>Parent Override</Text>
+              <Text style={{ textAlign: 'center', color: '#9CA3AF', fontSize: 12 }}>Parent Override</Text>
             </TouchableOpacity>
           </>
         )}
@@ -379,30 +768,75 @@ export default function App() {
     );
   }
 
-  const shortsVideos = disableShorts ? [] : videos.filter(v => v.duration && v.duration <= 61);
-  const regularVideos = videos.filter(v => !v.duration || v.duration > 61);
-  const filteredHomeVideos = selectedCategory === 'All' ? regularVideos : regularVideos.filter(v => v.channelTitle === selectedCategory);
-
-  const handleShortsTab = () => {
-    setCurrentTab('Shorts');
-    if (shortsVideos.length > 0 && !playingShortId) setPlayingShortId(shortsVideos[0].videoId);
-  };
-
-
-  const ListHeader = () => (
+  const YouTubeHeader = (
     <View style={styles.headerSection}>
       <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <View style={styles.youtubeIcon}><View style={styles.playTriangle} /></View>
-          <Text style={styles.headerTitle}>YouTube</Text>
-        </View>
-        <View style={styles.headerIcons}>
-          <View style={styles.starBadge}>
-            <Text style={styles.starBadgeText}>⭐ {selectedChild.stars || 0}</Text>
+        <TouchableOpacity
+          style={styles.logoContainer}
+          onPress={() => {
+            setCurrentTab('Home');
+            setSelectedCategory('All');
+            setSearchQuery('');
+            setSearchOpen(false);
+            setActiveVideo(null);
+            setPlayingShortId(null);
+          }}
+        >
+          <View style={styles.youtubeIcon}>
+            <Ionicons name="play" size={12} color="#FFFFFF" style={{ marginLeft: 1 }} />
           </View>
-          <TouchableOpacity onPress={() => setSelectedChild(null)}><Text style={{fontSize: 24}}>👦</Text></TouchableOpacity>
+          <Text style={styles.headerTitle}>YouTube</Text>
+        </TouchableOpacity>
+
+        <View style={styles.headerIcons}>
+          <TouchableOpacity
+            onPress={() => {
+              setSearchOpen((prev) => !prev);
+              if (searchOpen) setSearchQuery('');
+            }}
+            style={styles.headerIconBtn}
+          >
+            <Ionicons name={searchOpen ? 'close' : 'search'} size={22} color="#0F0F0F" />
+          </TouchableOpacity>
+
+          <TouchableOpacity onPress={() => setSelectedChild(null)} style={styles.avatarBtn}>
+            <Text style={styles.avatarInitial}>
+              {(selectedChild.name || 'K').charAt(0).toUpperCase()}
+            </Text>
+          </TouchableOpacity>
         </View>
       </View>
+
+      {searchOpen && (
+        <View style={styles.searchBarRow}>
+          <Ionicons name="search" size={18} color="#606060" style={{ marginRight: 8 }} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search YouTube"
+            placeholderTextColor="#606060"
+            value={searchQuery}
+            onChangeText={(text) => {
+              setSearchQuery(text);
+              if (text.trim()) {
+                setActiveVideo(null);
+                setCurrentTab('Home');
+              }
+            }}
+            autoFocus
+          />
+          {searchQuery ? (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={18} color="#606060" />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      )}
+    </View>
+  );
+
+  const ListHeader = () => (
+    <View>
+      {/* Category Chips */}
       <View style={styles.categoriesWrapper}>
         <FlatList
           horizontal
@@ -410,28 +844,161 @@ export default function App() {
           data={categories}
           keyExtractor={(item) => item}
           renderItem={({ item }) => (
-            <TouchableOpacity style={[styles.categoryPill, selectedCategory === item && styles.categoryPillActive]} onPress={() => setSelectedCategory(item)}>
-              <Text style={[styles.categoryText, selectedCategory === item && styles.categoryTextActive]}>{item}</Text>
+            <TouchableOpacity
+              style={[styles.categoryPill, selectedCategory === item && styles.categoryPillActive]}
+              onPress={() => setSelectedCategory(item)}
+            >
+              <Text style={[styles.categoryText, selectedCategory === item && styles.categoryTextActive]}>
+                {item}
+              </Text>
             </TouchableOpacity>
           )}
           contentContainerStyle={styles.categoriesContainer}
         />
       </View>
+
+      {/* Real YouTube Shorts Shelf inside Home Feed */}
+      {!disableShorts && shortsVideos.length > 0 && selectedCategory === 'All' && !searchQuery.trim() && (
+        <View style={styles.shortsShelfSection}>
+          <View style={styles.shortsShelfHeader}>
+            <View style={styles.shortsShelfBadge}>
+              <Ionicons name="flash" size={16} color="#FFFFFF" />
+            </View>
+            <Text style={styles.shortsShelfTitle}>Shorts</Text>
+          </View>
+          <FlatList
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            data={shortsVideos.slice(0, 12)}
+            keyExtractor={(item) => `shelf-${item.videoId}`}
+            contentContainerStyle={styles.shortsShelfList}
+            renderItem={({ item, index }) => (
+              <TouchableOpacity
+                style={styles.shortsShelfCard}
+                onPress={() => openShortAtIndex(index)}
+                activeOpacity={0.9}
+              >
+                <Image
+                  source={{ uri: getThumbnailUrl(item, 'small') }}
+                  style={styles.shortsShelfThumb}
+                  resizeMode="cover"
+                />
+                <View style={styles.shortsShelfGradient} />
+                <Text style={styles.shortsShelfCardTitle} numberOfLines={2}>
+                  {item.title}
+                </Text>
+              </TouchableOpacity>
+            )}
+          />
+        </View>
+      )}
     </View>
   );
+
+  const renderWatchView = () => {
+    if (!activeVideo) return null;
+    const isLiked = Boolean(likedIds[activeVideo.videoId]);
+    const isSaved = Boolean(savedIds[activeVideo.videoId]);
+    const upNextVideos = regularVideos
+      .filter((v) => v.videoId !== activeVideo.videoId)
+      .slice(0, 20);
+
+    return (
+      <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+        {YouTubeHeader}
+        <View style={styles.playerSectionPinned}>
+          <SafeVideoPlayer key={activeVideo.videoId} videoId={activeVideo.videoId} />
+        </View>
+
+        <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
+          <View style={styles.watchDetails}>
+            <View style={styles.watchTitleRow}>
+              <Text style={styles.watchTitle}>{activeVideo.title}</Text>
+              <TouchableOpacity onPress={() => setActiveVideo(null)} style={styles.watchCloseBtn}>
+                <Ionicons name="chevron-down" size={22} color="#0F0F0F" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.watchMeta}>
+              {formatRelativeTime(activeVideo.publishedAt)}
+            </Text>
+
+            <View style={styles.watchChannelRow}>
+              <Image
+                source={{
+                  uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(activeVideo.channelTitle)}&background=random&color=fff&rounded=true`,
+                }}
+                style={styles.watchChannelAvatar}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.watchChannelName}>{activeVideo.channelTitle}</Text>
+              </View>
+              <View style={styles.subscribedChannelBadge}>
+                <Ionicons name="notifications-outline" size={14} color="#0F0F0F" />
+                <Text style={styles.subscribedChannelText}>Subscribed</Text>
+                <Ionicons name="chevron-down" size={14} color="#0F0F0F" />
+              </View>
+            </View>
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.watchActionsRow}>
+              <TouchableOpacity
+                style={[styles.watchActionPill, isLiked && styles.watchActionPillActive]}
+                onPress={() => toggleLike(activeVideo.videoId)}
+              >
+                <Ionicons
+                  name={isLiked ? 'thumbs-up' : 'thumbs-up-outline'}
+                  size={16}
+                  color={isLiked ? '#FFFFFF' : '#0F0F0F'}
+                />
+                <Text style={[styles.watchActionText, isLiked && { color: '#FFFFFF' }]}>
+                  {isLiked ? 'Liked' : 'Like'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.watchActionPill, isSaved && styles.watchActionPillActive]}
+                onPress={() => toggleSave(activeVideo.videoId)}
+              >
+                <Ionicons
+                  name={isSaved ? 'bookmark' : 'bookmark-outline'}
+                  size={16}
+                  color={isSaved ? '#FFFFFF' : '#0F0F0F'}
+                />
+                <Text style={[styles.watchActionText, isSaved && { color: '#FFFFFF' }]}>
+                  {isSaved ? 'Saved' : 'Save'}
+                </Text>
+              </TouchableOpacity>
+
+            </ScrollView>
+          </View>
+
+          <View style={styles.upNextSection}>
+            <Text style={styles.upNextHeader}>Up Next</Text>
+            {upNextVideos.map((v) => (
+              <UpNextCard key={v.videoId} video={v} onPress={() => handleVideoSelect(v)} />
+            ))}
+          </View>
+        </ScrollView>
+      </View>
+    );
+  };
 
   const renderShortsTab = () => {
     if (shortsVideos.length === 0) {
       return (
         <View style={styles.shortsContainer}>
           <View style={styles.shortsHeader}>
-            <View style={styles.youtubeIcon}><View style={styles.playTriangle} /></View>
+            <View style={styles.shortsLogoPill}>
+              <Ionicons name="flash" size={16} color="#FFFFFF" />
+            </View>
             <Text style={styles.shortsHeaderTitle}>Shorts</Text>
           </View>
           <View style={styles.shortsEmptyContainer}>
-            <Text style={styles.shortsEmptyIcon}>⚡</Text>
+            <Ionicons name="flash-outline" size={56} color="#717171" style={{ marginBottom: 16 }} />
             <Text style={styles.shortsEmptyTitle}>No Shorts yet</Text>
-            <Text style={styles.shortsEmptySubtitle}>Shorts from your approved channels will appear here.</Text>
+            <Text style={styles.shortsEmptySubtitle}>
+              No Shorts available right now.
+            </Text>
           </View>
         </View>
       );
@@ -439,81 +1006,285 @@ export default function App() {
 
     return (
       <View style={styles.shortsContainer}>
-        <View style={styles.shortsHeader}>
-          <View style={styles.youtubeIcon}><View style={styles.playTriangle} /></View>
+        <View style={styles.shortsHeaderOverlay} pointerEvents="box-none">
           <Text style={styles.shortsHeaderTitle}>Shorts</Text>
         </View>
-        <FlatList
-          data={shortsVideos}
-          keyExtractor={(item) => item.videoId}
-          renderItem={renderShortItem}
-          pagingEnabled
-          showsVerticalScrollIndicator={false}
-          decelerationRate="fast"
-          snapToInterval={SCREEN_HEIGHT - 190}
-          snapToAlignment="start"
-          windowSize={3}
-          initialNumToRender={2}
-          onMomentumScrollEnd={(e) => {
-            const index = Math.round(e.nativeEvent.contentOffset.y / (SCREEN_HEIGHT - 190));
-            const safeIndex = Math.min(index, shortsVideos.length - 1);
-            if (safeIndex >= 0 && shortsVideos[safeIndex]) setPlayingShortId(shortsVideos[safeIndex].videoId);
-          }}
+
+        <View style={{ flex: 1 }} onLayout={onShortsLayout}>
+          <FlatList
+            ref={shortsListRef}
+            data={shortsVideos}
+            extraData={{ playingShortId, likedIds, shortsMuted }}
+            keyExtractor={(item) => item.videoId}
+            renderItem={renderShortItem}
+            pagingEnabled
+            showsVerticalScrollIndicator={false}
+            decelerationRate="fast"
+            snapToInterval={shortsViewport.height}
+            snapToAlignment="start"
+            getItemLayout={(_, index) => ({
+              length: shortsViewport.height,
+              offset: shortsViewport.height * index,
+              index,
+            })}
+            onViewableItemsChanged={onShortsViewableItemsChanged}
+            viewabilityConfig={viewabilityConfig}
+            windowSize={3}
+            initialNumToRender={2}
+          />
+        </View>
+      </View>
+    );
+  };
+
+  const renderSubsTab = () => {
+    const channelNames = categories.filter((c) => c !== 'All');
+    return (
+      <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+        {YouTubeHeader}
+        <View style={styles.subsChannelsBar}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, gap: 16 }}>
+            <TouchableOpacity
+              style={styles.subsAvatarItem}
+              onPress={() => setSubsChannelFilter('All')}
+            >
+              <View style={[styles.subsAllCircle, subsChannelFilter === 'All' && styles.subsAvatarRing]}>
+                <Ionicons name="albums" size={24} color={subsChannelFilter === 'All' ? '#FF0000' : '#0F0F0F'} />
+              </View>
+              <Text style={styles.subsAvatarLabel} numberOfLines={1}>
+                All
+              </Text>
+            </TouchableOpacity>
+
+            {channelNames.map((name) => {
+              const active = subsChannelFilter === name;
+              return (
+                <TouchableOpacity
+                  key={name}
+                  style={styles.subsAvatarItem}
+                  onPress={() => setSubsChannelFilter(name)}
+                >
+                  <Image
+                    source={{
+                      uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random&color=fff&rounded=true`,
+                    }}
+                    style={[styles.subsAvatarImg, active && styles.subsAvatarRing]}
+                  />
+                  <Text style={[styles.subsAvatarLabel, active && { fontWeight: '700', color: '#0F0F0F' }]} numberOfLines={1}>
+                    {name}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+          <FlatList
+            data={filteredSubsVideos}
+            keyExtractor={(item) => `sub-${item.videoId}`}
+            showsVerticalScrollIndicator={false}
+            renderItem={renderHomeItem}
+            initialNumToRender={5}
+            maxToRenderPerBatch={5}
+            windowSize={5}
+            removeClippedSubviews={Platform.OS !== 'web'}
+          ListEmptyComponent={
+            <Text style={styles.emptyText}>No subscriptions yet.</Text>
+          }
         />
       </View>
     );
   };
 
-  return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar style={currentTab === 'Shorts' ? 'light' : 'dark'} />
-      {currentTab === 'Home' ? (
-        <View style={{ flex: 1 }}>
-          {activeVideo && (
-            <View style={styles.playerSectionPinned}>
-              <SafeVideoPlayer key={activeVideo} videoId={activeVideo} />
-              <View style={styles.playerInfoRow}>
-                <Text style={styles.nowPlayingText}>Now Playing</Text>
-                <TouchableOpacity style={styles.closeButtonSmall} onPress={() => setActiveVideo(null)}>
-                  <Text style={styles.closeButtonTextSmall}>✕ Close</Text>
-                </TouchableOpacity>
-              </View>
+  const renderYouTab = () => {
+    const limit = selectedChild.dailyLimitMins || 0;
+    const progressPct = limit > 0 ? Math.min(100, Math.round((timeSpentToday / limit) * 100)) : 0;
+
+    return (
+      <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+        {YouTubeHeader}
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16 }}>
+          {/* Profile Banner */}
+          <View style={styles.youProfileCard}>
+            <View style={styles.youAvatarLarge}>
+              <Text style={styles.youAvatarInitial}>
+                {(selectedChild.name || 'K').charAt(0).toUpperCase()}
+              </Text>
             </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.youName}>{selectedChild.name}</Text>
+              <Text style={styles.youSub}>⭐ {selectedChild.stars || 0} Stars earned</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.youSwitchBtn}
+              onPress={() => {
+                setSelectedChild(null);
+                setActiveVideo(null);
+                setCurrentTab('Home');
+              }}
+            >
+              <Ionicons name="people-outline" size={16} color="#0F0F0F" />
+              <Text style={styles.youSwitchText}>Switch</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Screen Time Card */}
+          <View style={styles.screenTimeCard}>
+            <View style={styles.screenTimeHeader}>
+              <Ionicons name="time-outline" size={20} color="#0F0F0F" />
+              <Text style={styles.screenTimeTitle}>Today's Screen Time</Text>
+              <Text style={styles.screenTimeValue}>
+                {limit > 0 ? `${timeSpentToday}m / ${limit}m` : `${timeSpentToday}m (Unlimited)`}
+              </Text>
+            </View>
+            {limit > 0 && (
+              <View style={styles.progressTrack}>
+                <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+              </View>
+            )}
+            {selectedChild.bedtime ? (
+              <Text style={styles.bedtimeNote}>Bedtime lock at {selectedChild.bedtime}</Text>
+            ) : null}
+          </View>
+
+          {/* History Section */}
+          <Text style={styles.youSectionTitle}>Watch History</Text>
+          {watchHistory.length === 0 ? (
+            <Text style={styles.emptyHistoryText}>Videos you watch will show up here.</Text>
+          ) : (
+            watchHistory.slice(0, 20).map((item, idx) => (
+              <UpNextCard
+                key={`hist-${item.videoId}-${idx}`}
+                video={{
+                  videoId: item.videoId,
+                  title: item.title,
+                  channelTitle: item.channelTitle,
+                  thumbnail: item.thumbnail,
+                  publishedAt: item.timestamp,
+                }}
+                onPress={() =>
+                  handleVideoSelect({
+                    videoId: item.videoId,
+                    title: item.title,
+                    channelTitle: item.channelTitle,
+                    thumbnail: item.thumbnail,
+                    publishedAt: item.timestamp,
+                  })
+                }
+              />
+            ))
           )}
-          <FlatList
-            data={filteredHomeVideos}
-            keyExtractor={(item) => item.videoId}
-            ListHeaderComponent={ListHeader}
-            showsVerticalScrollIndicator={false}
-            renderItem={renderHomeItem}
-            ListEmptyComponent={
-              loading ? <ActivityIndicator size="large" color="#FF0000" style={{ marginTop: 40 }} />
-              : <Text style={styles.emptyText}>No videos available. Ask your parent to approve a channel!</Text>
+        </ScrollView>
+      </View>
+    );
+  };
+
+  const isDarkTab = currentTab === 'Shorts';
+
+  return (
+    <SafeAreaView style={[styles.container, isDarkTab && { backgroundColor: '#0F0F0F' }]}>
+      <StatusBar style={isDarkTab ? 'light' : 'dark'} />
+
+      {currentTab === 'Home' &&
+        (activeVideo ? (
+          renderWatchView()
+        ) : (
+          <View style={{ flex: 1 }}>
+            {YouTubeHeader}
+            <FlatList
+              data={filteredHomeVideos}
+              keyExtractor={(item) => item.videoId}
+              ListHeaderComponent={ListHeader()}
+              showsVerticalScrollIndicator={false}
+              renderItem={renderHomeItem}
+              initialNumToRender={5}
+              maxToRenderPerBatch={5}
+              windowSize={5}
+              removeClippedSubviews={Platform.OS !== 'web'}
+              ListEmptyComponent={
+                loading ? (
+                  <ActivityIndicator size="large" color="#FF0000" style={{ marginTop: 40 }} />
+                ) : (
+                  <Text style={styles.emptyText}>
+                    {searchQuery.trim()
+                      ? 'No matching videos found.'
+                      : 'No videos available right now.'}
+                  </Text>
+                )
+              }
+            />
+          </View>
+        ))}
+
+      {currentTab === 'Shorts' && renderShortsTab()}
+      {currentTab === 'Subs' && renderSubsTab()}
+      {currentTab === 'You' && renderYouTab()}
+
+      {/* Real YouTube Bottom Navigation */}
+      <View style={[styles.bottomNav, isDarkTab && styles.bottomNavDark]}>
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => {
+            setCurrentTab('Home');
+            setPlayingShortId(null);
+          }}
+        >
+          <Ionicons
+            name={currentTab === 'Home' ? 'home' : 'home-outline'}
+            size={22}
+            color={isDarkTab ? '#FFFFFF' : '#0F0F0F'}
+          />
+          <Text style={[styles.navLabel, isDarkTab && { color: '#FFFFFF' }]}>Home</Text>
+        </TouchableOpacity>
+
+        {!disableShorts && (
+          <TouchableOpacity style={styles.navItem} onPress={handleShortsTab}>
+            <Ionicons
+              name={currentTab === 'Shorts' ? 'flash' : 'flash-outline'}
+              size={22}
+              color={isDarkTab ? '#FFFFFF' : '#0F0F0F'}
+            />
+            <Text style={[styles.navLabel, isDarkTab && { color: '#FFFFFF' }]}>Shorts</Text>
+          </TouchableOpacity>
+        )}
+
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => {
+            setActiveVideo(null);
+            setPlayingShortId(null);
+            setCurrentTab('Subs');
+          }}
+        >
+          <MaterialIcons
+            name="subscriptions"
+            size={22}
+            color={
+              currentTab === 'Subs'
+                ? '#0F0F0F'
+                : isDarkTab
+                ? '#AAAAAA'
+                : '#606060'
             }
           />
-        </View>
-      ) : renderShortsTab()}
+          <Text style={[styles.navLabel, isDarkTab && { color: '#FFFFFF' }]}>Subscriptions</Text>
+        </TouchableOpacity>
 
-      <View style={[styles.bottomNav, currentTab === 'Shorts' && styles.bottomNavDark]}>
-        <TouchableOpacity style={styles.navItem} onPress={() => { setCurrentTab('Home'); setPlayingShortId(null); }}>
-          <Text style={[styles.navIcon, currentTab === 'Home' && styles.navActive]}>🏠</Text>
-          <Text style={[styles.navLabel, currentTab === 'Shorts' && { color: '#FFF' }]}>Home</Text>
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => {
+            setActiveVideo(null);
+            setPlayingShortId(null);
+            setCurrentTab('You');
+          }}
+        >
+          <Ionicons
+            name={currentTab === 'You' ? 'person-circle' : 'person-circle-outline'}
+            size={24}
+            color={isDarkTab ? '#FFFFFF' : '#0F0F0F'}
+          />
+          <Text style={[styles.navLabel, isDarkTab && { color: '#FFFFFF' }]}>You</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.navItem} onPress={handleShortsTab}>
-          <Text style={[styles.navIcon, currentTab === 'Shorts' && styles.navActive]}>⚡</Text>
-          <Text style={[styles.navLabel, currentTab === 'Shorts' && { color: '#FFF' }]}>Shorts</Text>
-        </TouchableOpacity>
-        <View style={[styles.navItemPlus, currentTab === 'Shorts' && { borderColor: '#FFF' }]}>
-          <Text style={[styles.navPlusIcon, currentTab === 'Shorts' && { color: '#FFF' }]}>+</Text>
-        </View>
-        <View style={styles.navItem}>
-          <Text style={styles.navIcon}>📺</Text>
-          <Text style={[styles.navLabel, currentTab === 'Shorts' && { color: '#FFF' }]}>Subs</Text>
-        </View>
-        <View style={styles.navItem}>
-          <Text style={styles.navIcon}>📁</Text>
-          <Text style={[styles.navLabel, currentTab === 'Shorts' && { color: '#FFF' }]}>Library</Text>
-        </View>
       </View>
 
       {showTollbooth && <MathTollbooth onSuccess={handleTollboothSuccess} />}
@@ -524,13 +1295,24 @@ export default function App() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFFFFF', paddingTop: Platform.OS === 'android' ? 30 : 0 },
   loginContainer: { flex: 1, backgroundColor: '#F9FAFB', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  loginCard: { backgroundColor: '#FFF', padding: 30, borderRadius: 16, width: '100%', maxWidth: 400, shadowColor: '#000', shadowOffset: {width:0, height:2}, shadowOpacity: 0.1, shadowRadius: 8, elevation: 5 },
+  loginCard: {
+    backgroundColor: '#FFF',
+    padding: 30,
+    borderRadius: 16,
+    width: '100%',
+    maxWidth: 400,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 5,
+  },
   loginSubtitle: { textAlign: 'center', color: '#6B7280', marginBottom: 24, marginTop: 8 },
   errorText: { color: '#DC2626', backgroundColor: '#FEF2F2', padding: 10, borderRadius: 8, marginBottom: 16, textAlign: 'center' },
   input: { backgroundColor: '#F3F4F6', borderRadius: 8, padding: 14, marginBottom: 16, fontSize: 16 },
-  loginBtn: { backgroundColor: '#EF4444', padding: 14, borderRadius: 8, alignItems: 'center', marginTop: 8 },
+  loginBtn: { backgroundColor: '#FF0000', padding: 14, borderRadius: 8, alignItems: 'center', marginTop: 8 },
   loginBtnText: { color: '#FFF', fontWeight: 'bold', fontSize: 16 },
-  
+
   // Profile Selector
   profileContainer: { flex: 1, backgroundColor: '#0F0F0F', paddingTop: Platform.OS === 'android' ? 40 : 20 },
   profileHeader: { flexDirection: 'row', justifyContent: 'space-between', padding: 20, alignItems: 'center' },
@@ -539,73 +1321,166 @@ const styles = StyleSheet.create({
   profilesGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 20, marginTop: 40 },
   profileCard: { alignItems: 'center', margin: 10 },
   profileAvatar: { width: 100, height: 100, borderRadius: 16, backgroundColor: '#272727', justifyContent: 'center', alignItems: 'center', marginBottom: 12 },
-  profileAvatarText: { fontSize: 48 },
   profileName: { color: '#FFF', fontSize: 16, fontWeight: '500' },
-  
+  emptyTextLight: { padding: 40, textAlign: 'center', color: '#AAAAAA' },
+
   // Sleep Mode
   sleepContainer: { flex: 1, backgroundColor: '#111827', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  sleepIcon: { fontSize: 80, marginBottom: 20 },
   sleepTitle: { fontSize: 32, fontWeight: 'bold', color: '#F3F4F6', marginBottom: 10 },
   sleepSubtitle: { fontSize: 16, color: '#9CA3AF', textAlign: 'center', marginBottom: 40, paddingHorizontal: 20 },
   switchProfileBtn: { backgroundColor: '#374151', paddingHorizontal: 24, paddingVertical: 12, borderRadius: 30 },
   switchProfileText: { color: '#FFF', fontSize: 16, fontWeight: '600' },
 
-  headerSection: { backgroundColor: '#FFF' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10 },
+  // Header
+  headerSection: { backgroundColor: '#FFF', borderBottomWidth: 1, borderBottomColor: '#E5E5E5' },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10 },
   logoContainer: { flexDirection: 'row', alignItems: 'center' },
-  youtubeIcon: { width: 28, height: 20, backgroundColor: '#FF0000', borderRadius: 5, justifyContent: 'center', alignItems: 'center', marginRight: 4 },
-  playTriangle: { width: 0, height: 0, backgroundColor: 'transparent', borderStyle: 'solid', borderLeftWidth: 6, borderBottomWidth: 4, borderTopWidth: 4, borderLeftColor: '#FFFFFF', borderRightColor: 'transparent', borderBottomColor: 'transparent', borderTopColor: 'transparent', marginLeft: 2 },
-  headerTitle: { fontSize: 20, fontWeight: '700', color: '#0F0F0F', letterSpacing: -0.8 },
-  headerIcons: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  starBadge: { backgroundColor: '#FEF3C7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
-  starBadgeText: { color: '#D97706', fontWeight: 'bold', fontSize: 14 },
-  categoriesWrapper: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#E5E5E5' },
+  youtubeIcon: { width: 30, height: 21, backgroundColor: '#FF0000', borderRadius: 6, justifyContent: 'center', alignItems: 'center', marginRight: 6 },
+  headerTitle: { fontSize: 20, fontWeight: '800', color: '#0F0F0F', letterSpacing: -0.8 },
+  headerIcons: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headerIconBtn: { padding: 4 },
+  starBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FEF3C7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 14 },
+  starBadgeText: { color: '#D97706', fontWeight: '700', fontSize: 13 },
+  avatarBtn: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#FF0000', justifyContent: 'center', alignItems: 'center' },
+  avatarInitial: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  searchBarRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: '#F2F2F2', borderRadius: 20 },
+  searchInput: { flex: 1, fontSize: 15, color: '#0F0F0F' },
+
+  // Category Chips
+  categoriesWrapper: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#E5E5E5', backgroundColor: '#FFF' },
   categoriesContainer: { paddingHorizontal: 12, gap: 8 },
   categoryPill: { backgroundColor: '#F2F2F2', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
   categoryPillActive: { backgroundColor: '#0F0F0F' },
   categoryText: { color: '#0F0F0F', fontSize: 14, fontWeight: '500' },
   categoryTextActive: { color: '#FFFFFF' },
-  playerSectionPinned: { backgroundColor: '#000', width: '100%', elevation: 5, zIndex: 10, shadowColor: '#000', shadowOffset: {width:0, height:4}, shadowOpacity: 0.1, shadowRadius: 4 },
-  playerInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E5E5E5' },
-  nowPlayingText: { fontSize: 16, fontWeight: '700', color: '#0F0F0F' },
-  closeButtonSmall: { backgroundColor: '#F2F2F2', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
-  closeButtonTextSmall: { color: '#0F0F0F', fontSize: 13, fontWeight: '600' },
-  videoCard: { marginBottom: 16 },
-  thumbnail: { width: '100%', aspectRatio: 16 / 9, backgroundColor: '#E5E5E5' },
-  durationBadge: { position: 'absolute', bottom: 70, right: 8, backgroundColor: 'rgba(0,0,0,0.8)', paddingHorizontal: 4, paddingVertical: 2, borderRadius: 4 },
+
+  // Home Shorts Shelf
+  shortsShelfSection: { paddingVertical: 14, borderBottomWidth: 6, borderBottomColor: '#F2F2F2', backgroundColor: '#FFF' },
+  shortsShelfHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, marginBottom: 12, gap: 8 },
+  shortsShelfBadge: { width: 24, height: 24, borderRadius: 6, backgroundColor: '#FF0000', justifyContent: 'center', alignItems: 'center' },
+  shortsShelfTitle: { fontSize: 18, fontWeight: '700', color: '#0F0F0F' },
+  shortsShelfList: { paddingHorizontal: 12, gap: 10 },
+  shortsShelfCard: { width: 140, height: 230, borderRadius: 12, overflow: 'hidden', backgroundColor: '#1F1F1F', position: 'relative' },
+  shortsShelfThumb: { width: '100%', height: '100%' },
+  shortsShelfGradient: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 90, backgroundColor: 'rgba(0,0,0,0.45)' },
+  shortsShelfCardTitle: { position: 'absolute', left: 8, right: 8, bottom: 8, color: '#FFFFFF', fontSize: 13, fontWeight: '600', lineHeight: 17 },
+
+  // Video Feed Card
+  videoCard: { marginBottom: 14 },
+  thumbnailWrapper: { position: 'relative', width: '100%', aspectRatio: 16 / 9, backgroundColor: '#E5E5E5' },
+  thumbnail: { width: '100%', height: '100%' },
+  durationBadge: { position: 'absolute', bottom: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.82)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   durationText: { color: '#FFF', fontSize: 12, fontWeight: '600' },
   videoDetailsContainer: { flexDirection: 'row', padding: 12, paddingRight: 8 },
   channelAvatar: { width: 36, height: 36, borderRadius: 18, marginRight: 12, marginTop: 2 },
-  videoTextContainer: { flex: 1, paddingRight: 12 },
-  videoTitle: { fontSize: 16, fontWeight: '500', color: '#0F0F0F', lineHeight: 22, marginBottom: 4 },
+  videoTextContainer: { flex: 1, paddingRight: 8 },
+  videoTitle: { fontSize: 15, fontWeight: '600', color: '#0F0F0F', lineHeight: 20, marginBottom: 4 },
   videoSubtitle: { fontSize: 12, color: '#606060' },
-  menuDots: { width: 20, alignItems: 'center', paddingTop: 4, gap: 3 },
-  dot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: '#0F0F0F' },
+  menuDotsBtn: { paddingTop: 2, paddingHorizontal: 4 },
   emptyText: { padding: 40, textAlign: 'center', color: '#606060' },
-  
+
+  // Watch View
+  playerSectionPinned: { backgroundColor: '#000', width: '100%' },
+  watchDetails: { padding: 14, borderBottomWidth: 1, borderBottomColor: '#E5E5E5' },
+  watchTitleRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
+  watchTitle: { flex: 1, fontSize: 18, fontWeight: '700', color: '#0F0F0F', lineHeight: 24 },
+  watchCloseBtn: { padding: 4 },
+  watchMeta: { fontSize: 12, color: '#606060', marginTop: 4, marginBottom: 14 },
+  watchChannelRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 14 },
+  watchChannelAvatar: { width: 36, height: 36, borderRadius: 18, marginRight: 10 },
+  watchChannelName: { fontSize: 15, fontWeight: '600', color: '#0F0F0F' },
+  watchChannelSub: { fontSize: 12, color: '#606060' },
+  subscribedChannelBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#F2F2F2', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20 },
+  subscribedChannelText: { fontSize: 13, fontWeight: '600', color: '#0F0F0F' },
+  watchActionsRow: { gap: 8 },
+  watchActionPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#F2F2F2', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 },
+  watchActionPillActive: { backgroundColor: '#0F0F0F' },
+  watchActionText: { fontSize: 13, fontWeight: '600', color: '#0F0F0F' },
+
+  // Up Next
+  upNextSection: { padding: 14 },
+  upNextHeader: { fontSize: 16, fontWeight: '700', color: '#0F0F0F', marginBottom: 12 },
+  upNextCard: { flexDirection: 'row', marginBottom: 12, gap: 10 },
+  upNextThumbWrap: { width: 150, aspectRatio: 16 / 9, borderRadius: 8, overflow: 'hidden', backgroundColor: '#E5E5E5', position: 'relative' },
+  upNextThumb: { width: '100%', height: '100%' },
+  upNextDurationBadge: { position: 'absolute', bottom: 4, right: 4, backgroundColor: 'rgba(0,0,0,0.82)', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 3 },
+  upNextInfo: { flex: 1, justifyContent: 'center' },
+  upNextTitle: { fontSize: 14, fontWeight: '600', color: '#0F0F0F', lineHeight: 19, marginBottom: 4 },
+  upNextMeta: { fontSize: 12, color: '#606060' },
+
+  // Shorts Tab
   shortsContainer: { flex: 1, backgroundColor: '#0F0F0F' },
-  shortsHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, backgroundColor: '#0F0F0F' },
-  shortsHeaderTitle: { fontSize: 20, fontWeight: '700', color: '#FFFFFF', letterSpacing: -0.5 },
+  shortsHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 12, gap: 8 },
+  shortsLogoPill: { width: 26, height: 26, borderRadius: 6, backgroundColor: '#FF0000', justifyContent: 'center', alignItems: 'center' },
+  shortsHeaderOverlay: {
+    position: 'absolute',
+    top: 10,
+    left: 14,
+    right: 14,
+    zIndex: 20,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  shortsHeaderTitle: { fontSize: 20, fontWeight: '800', color: '#FFFFFF', letterSpacing: -0.5 },
+  shortsCounter: { color: 'rgba(255,255,255,0.75)', fontSize: 12, fontWeight: '600', backgroundColor: 'rgba(0,0,0,0.45)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
   shortsEmptyContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40 },
-  shortsEmptyIcon: { fontSize: 48, marginBottom: 16 },
   shortsEmptyTitle: { fontSize: 20, fontWeight: '700', color: '#FFFFFF', marginBottom: 8 },
   shortsEmptySubtitle: { fontSize: 14, color: '#AAAAAA', textAlign: 'center', lineHeight: 22 },
-  shortCard: { width: SCREEN_WIDTH, height: SCREEN_HEIGHT - 190, backgroundColor: '#000', overflow: 'hidden', justifyContent: 'center' },
-  shortPlayerWrapper: { width: '100%', justifyContent: 'center', alignItems: 'center' },
+  shortCard: { backgroundColor: '#000', overflow: 'hidden', justifyContent: 'center', position: 'relative' },
+  shortPlayerWrapper: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   shortPlayButton: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  shortPlayIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.3)', justifyContent: 'center', alignItems: 'center' },
-  shortPlayTriangle: { width: 0, height: 0, borderStyle: 'solid', borderLeftWidth: 20, borderBottomWidth: 14, borderTopWidth: 14, borderLeftColor: '#FFFFFF', borderRightColor: 'transparent', borderBottomColor: 'transparent', borderTopColor: 'transparent', marginLeft: 6 },
-  shortOverlay: { position: 'absolute', bottom: 16, left: 14, right: 70 },
-  shortTitle: { color: '#FFF', fontSize: 14, fontWeight: '600', marginBottom: 10, textShadowColor: 'rgba(0,0,0,0.8)', textShadowOffset: {width:1,height:1}, textShadowRadius: 4, lineHeight: 20 },
-  shortChannelRow: { flexDirection: 'row', alignItems: 'center' },
-  shortChannelAvatar: { width: 28, height: 28, borderRadius: 14, marginRight: 8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)' },
-  shortSubtitle: { color: '#FFF', fontSize: 13, fontWeight: '500' },
-  bottomNav: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingVertical: 8, paddingBottom: Platform.OS === 'ios' ? 24 : 30, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#E5E5E5' },
+  shortPlayIcon: { width: 68, height: 68, borderRadius: 34, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center' },
+  shortActionRail: { position: 'absolute', right: 12, bottom: 24, alignItems: 'center', gap: 18, zIndex: 25 },
+  shortActionBtn: { alignItems: 'center', gap: 4 },
+  shortActionLabel: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  shortNavArrow: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.18)', justifyContent: 'center', alignItems: 'center' },
+  shortOverlay: { position: 'absolute', bottom: 20, left: 14, right: 76, zIndex: 20 },
+  shortTitle: { color: '#FFF', fontSize: 15, fontWeight: '600', marginTop: 8, textShadowColor: 'rgba(0,0,0,0.85)', textShadowOffset: { width: 1, height: 1 }, textShadowRadius: 4, lineHeight: 20 },
+  shortChannelRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  shortChannelAvatar: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
+  shortSubtitle: { color: '#FFF', fontSize: 14, fontWeight: '700' },
+  shortSubscribedPill: { backgroundColor: 'rgba(255,255,255,0.2)', paddingHorizontal: 9, paddingVertical: 3, borderRadius: 14 },
+  shortSubscribedPillText: { color: '#FFF', fontSize: 11, fontWeight: '600' },
+
+  // Subscriptions Tab
+  subsChannelsBar: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#E5E5E5', backgroundColor: '#FFF' },
+  subsAvatarItem: { alignItems: 'center', width: 64 },
+  subsAllCircle: { width: 52, height: 52, borderRadius: 26, backgroundColor: '#F2F2F2', justifyContent: 'center', alignItems: 'center', marginBottom: 4 },
+  subsAvatarImg: { width: 52, height: 52, borderRadius: 26, marginBottom: 4 },
+  subsAvatarRing: { borderWidth: 2, borderColor: '#FF0000' },
+  subsAvatarLabel: { fontSize: 11, color: '#606060', textAlign: 'center' },
+
+  // You / Library Tab
+  youProfileCard: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, backgroundColor: '#F9FAFB', borderRadius: 16, marginBottom: 14 },
+  youAvatarLarge: { width: 56, height: 56, borderRadius: 28, backgroundColor: '#FF0000', justifyContent: 'center', alignItems: 'center' },
+  youAvatarInitial: { color: '#FFFFFF', fontSize: 24, fontWeight: '800' },
+  youName: { fontSize: 18, fontWeight: '700', color: '#0F0F0F' },
+  youSub: { fontSize: 13, color: '#606060', marginTop: 2 },
+  youSwitchBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#E5E7EB', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20 },
+  youSwitchText: { fontSize: 13, fontWeight: '600', color: '#0F0F0F' },
+  screenTimeCard: { padding: 16, backgroundColor: '#F9FAFB', borderRadius: 16, marginBottom: 20 },
+  screenTimeHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  screenTimeTitle: { flex: 1, fontSize: 15, fontWeight: '600', color: '#0F0F0F' },
+  screenTimeValue: { fontSize: 14, fontWeight: '700', color: '#0F0F0F' },
+  progressTrack: { height: 8, backgroundColor: '#E5E7EB', borderRadius: 4, overflow: 'hidden' },
+  progressFill: { height: '100%', backgroundColor: '#FF0000', borderRadius: 4 },
+  bedtimeNote: { fontSize: 12, color: '#606060', marginTop: 8 },
+  youSectionTitle: { fontSize: 17, fontWeight: '700', color: '#0F0F0F', marginBottom: 12 },
+  emptyHistoryText: { fontSize: 14, color: '#606060', paddingVertical: 20 },
+
+  // Bottom Nav
+  bottomNav: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingBottom: Platform.OS === 'ios' ? 22 : 10,
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E5E5E5',
+  },
   bottomNavDark: { backgroundColor: '#0F0F0F', borderTopColor: '#272727' },
-  navItem: { alignItems: 'center' },
-  navIcon: { fontSize: 20, marginBottom: 4, opacity: 0.5 },
-  navActive: { opacity: 1 },
-  navLabel: { fontSize: 10, color: '#0F0F0F' },
-  navItemPlus: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: '#0F0F0F', justifyContent: 'center', alignItems: 'center' },
-  navPlusIcon: { fontSize: 24, fontWeight: '300', color: '#0F0F0F', marginTop: -2 }
+  navItem: { alignItems: 'center', justifyContent: 'center', minWidth: 64 },
+  navLabel: { fontSize: 10, color: '#0F0F0F', marginTop: 2, fontWeight: '500' },
 });

@@ -1,7 +1,8 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const BASE_URL = 'https://kidtube-almy.onrender.com';
+const BASE_URL =
+  process.env.EXPO_PUBLIC_BACKEND_URL || 'https://kidtube-almy.onrender.com';
 
 /**
  * Custom hook that provides a typed, authenticated API client for the child app.
@@ -35,7 +36,7 @@ export function useApi() {
     []
   );
 
-  return {
+  return useMemo(() => ({
     /** Fetch the parent's global settings (disableShorts, educationalTollbooth). */
     getSettings: () =>
       request<{ disableShorts: boolean; educationalTollbooth: boolean }>('/api/settings'),
@@ -46,6 +47,10 @@ export function useApi() {
     /** Fetch videos for a specific child's feed. */
     getVideos: (childId: string) =>
       request<any[]>(`/api/videos?childId=${childId}`),
+
+    /** Fetch watch history for a child. */
+    getHistory: (childId: string) =>
+      request<any[]>(`/api/history?childId=${childId}`),
 
     /** Log a video watch event to the backend. */
     logHistory: (childId: string, video: {
@@ -72,5 +77,5 @@ export function useApi() {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       }),
-  };
+  }), [request]);
 }

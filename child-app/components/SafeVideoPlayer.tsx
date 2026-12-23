@@ -1,95 +1,223 @@
-import React, { useState, useCallback } from 'react';
-import { View, StyleSheet, useWindowDimensions, Platform } from 'react-native';
-import YoutubePlayer from 'react-native-youtube-iframe';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
+import { View, StyleSheet, useWindowDimensions, Platform, TouchableOpacity } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import YoutubePlayer, { YoutubeIframeRef } from 'react-native-youtube-iframe';
 
 interface SafeVideoPlayerProps {
   videoId: string;
   autoplay?: boolean;
   vertical?: boolean;
+  mute?: boolean;
+  containerWidth?: number;
+  containerHeight?: number;
+  onVideoEnd?: () => void;
 }
 
-export default function SafeVideoPlayer({ videoId, autoplay = true, vertical = false }: SafeVideoPlayerProps) {
-  const [playing, setPlaying] = useState(autoplay);
+export default function SafeVideoPlayer({
+  videoId,
+  autoplay = true,
+  vertical = false,
+  mute = false,
+  containerWidth,
+  containerHeight,
+  onVideoEnd,
+}: SafeVideoPlayerProps) {
+  // On native, start false until onReady fires so playVideo() is guaranteed to run
+  const [playing, setPlaying] = useState(Platform.OS === 'web' ? autoplay : false);
   const [ended, setEnded] = useState(false);
+  const [isReady, setIsReady] = useState(false);
+  const playerRef = useRef<YoutubeIframeRef>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const { width, height } = useWindowDimensions();
 
-  const onStateChange = useCallback((state: string) => {
-    if (state === 'ended') {
-      setPlaying(false);
-      setEnded(true);
+  // Reset state when switching videoId
+  useEffect(() => {
+    setEnded(false);
+    setPlaying(Platform.OS === 'web' ? autoplay : isReady && autoplay);
+  }, [videoId, autoplay, isReady]);
+
+  // Sync play/pause & mute commands to the native web iframe via YouTube JS API
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !iframeRef.current?.contentWindow) return;
+    try {
+      iframeRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func: mute ? 'mute' : 'unMute', args: '' }),
+        '*'
+      );
+    } catch {}
+  }, [mute]);
+
+  const toggleWebPlayback = () => {
+    const next = !playing;
+    setPlaying(next);
+    if (iframeRef.current?.contentWindow) {
+      try {
+        iframeRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: next ? 'playVideo' : 'pauseVideo', args: '' }),
+          '*'
+        );
+      } catch {}
     }
-    if (state === 'playing') {
-      setEnded(false);
+  };
+
+  const onNativeReady = useCallback(() => {
+    setIsReady(true);
+    if (autoplay) {
+      setPlaying(true);
     }
-  }, []);
+  }, [autoplay]);
+
+  const onStateChange = useCallback(
+    (state: string) => {
+      if (state === 'ended') {
+        if (vertical) {
+          playerRef.current?.seekTo(0, true);
+          setPlaying(true);
+          setEnded(false);
+        } else {
+          setPlaying(false);
+          setEnded(true);
+        }
+        onVideoEnd?.();
+      }
+      if (state === 'playing') {
+        setEnded(false);
+      }
+    },
+    [vertical, onVideoEnd]
+  );
+
+  const handleReplay = () => {
+    setEnded(false);
+    playerRef.current?.seekTo(0, true);
+    setPlaying(true);
+  };
 
   let playerWidth: number;
   let playerHeight: number;
 
   if (vertical) {
-    playerWidth = Platform.OS === 'web' ? Math.min(width, 500) : width;
-    playerHeight = Math.round(height * 0.7);
+    const targetH = containerHeight && containerHeight > 0 ? containerHeight : Math.round(height * 0.78);
+    const maxW = containerWidth && containerWidth > 0 ? containerWidth : width;
+    playerHeight = targetH;
+    playerWidth = Platform.OS === 'web' ? Math.min(maxW, Math.round((targetH * 9) / 16)) : maxW;
   } else {
-    playerWidth = Platform.OS === 'web' ? Math.min(width, 800) : width;
+    playerWidth = Platform.OS === 'web' ? Math.min(width, 860) : width;
     playerHeight = Math.round((playerWidth * 9) / 16);
   }
 
+  // Web: use a direct YouTube embed iframe with autoplay=1, enablejsapi=1, fs=1, and loop=1 for Shorts
+  const embedParams = new URLSearchParams({
+    autoplay: autoplay ? '1' : '0',
+    mute: mute ? '1' : '0',
+    rel: '0',
+    modestbranding: '1',
+    iv_load_policy: '3',
+    playsinline: '1',
+    fs: '1',
+    enablejsapi: '1',
+    controls: vertical ? '0' : '1',
+    ...(vertical ? { loop: '1', playlist: videoId } : {}),
+  });
+  const embedUrl = `https://www.youtube.com/embed/${videoId}?${embedParams.toString()}`;
+
   return (
     <View style={[styles.container, { width: playerWidth, height: playerHeight }]}>
-      <YoutubePlayer
-        height={playerHeight}
-        width={playerWidth}
-        play={playing}
-        videoId={videoId}
-        onChangeState={onStateChange}
-        initialPlayerParams={{
-          rel: false,
-          modestbranding: true,
-          fs: false,
-          iv_load_policy: 3,
-          controls: vertical ? false : true,
-        }}
+      {Platform.OS === 'web' ? (
+        // @ts-ignore — iframe is valid on react-native-web
+        <iframe
+          ref={iframeRef}
+          key={videoId}
+          src={embedUrl}
+          style={{
+            width: playerWidth,
+            height: playerHeight,
+            border: 'none',
+            display: 'block',
+            backgroundColor: '#000',
+          }}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowFullScreen
+          title="YouTube video player"
+        />
+      ) : (
+        <YoutubePlayer
+          ref={playerRef}
+          height={playerHeight}
+          width={playerWidth}
+          play={playing}
+          mute={mute}
+          videoId={videoId}
+          forceAndroidAutoplay={true}
+          onReady={onNativeReady}
+          onChangeState={onStateChange}
+          initialPlayerParams={{
+            rel: false,
+            modestbranding: true,
+            preventFullScreen: false,
+            iv_load_policy: 3,
+            controls: vertical ? false : true,
+            loop: vertical,
+          }}
+        />
+      )}
+
+      {/* TOP BAR blocker only for Shorts */}
+      {vertical && (
+        <View style={[styles.touchBlocker, { top: 0, left: 0, right: 0, height: 60 }]} />
+      )}
+
+      {/* Center tap-to-pause/play overlay for Shorts */}
+      {vertical && !ended && (
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={Platform.OS === 'web' ? toggleWebPlayback : () => setPlaying((p) => !p)}
+          style={[
+            styles.centerTapZone,
+            { top: 60, bottom: Math.round(playerHeight * 0.25), left: 0, right: 64 },
+          ]}
+        >
+          {!playing && (
+            <View style={styles.pausedBadge}>
+              <Ionicons name="play" size={34} color="#FFFFFF" style={{ marginLeft: 4 }} />
+            </View>
+          )}
+        </TouchableOpacity>
+      )}
+
+      {/* Surgical blocker: covers ONLY the "More videos" pill and "YouTube" button
+          in the bottom-right strip, leaving the fullscreen button, scrubber bar,
+          play/pause, volume, CC, and settings fully clickable. */}
+      <View
+        style={[
+          styles.touchBlocker,
+          vertical
+            ? {
+                bottom: 0,
+                right: 0,
+                width: Math.round(playerWidth * 0.55),
+                height: Math.round(playerHeight * 0.22),
+              }
+            : {
+                bottom: 0,
+                right: 0,
+                width: Math.round(playerWidth * 0.43),
+                height: Math.round(playerHeight * 0.125),
+              },
+        ]}
       />
 
-      {/* ===== TOUCH BLOCKERS ===== 
-       *
-       *  Player layout (what YouTube shows):
-       *  ┌─────────────────────────────────┐
-       *  │ [Title]    [Share] [Watch on YT] │  ← TOP BAR (blocked)
-       *  │                                  │
-       *  │         (video content)          │  ← open for tap-to-pause
-       *  │                                  │
-       *  │              ┌──────────┐        │
-       *  │              │ RECOMMEND │        │  ← BOTTOM-RIGHT (blocked)
-       *  │              └──────────┘        │
-       *  │ [▶ 0:36/10:09]    [⚙] [YouTube] │  ← CONTROLS BAR
-       *  └─────────────────────────────────┘
-       *
-       *  We block: top bar, bottom-right half (recommendations + YT logo)
-       *  We allow: center (play/pause tap), bottom-left (timeline, settings)
-       */}
-
-      {/* TOP BAR — blocks title link, Share, Watch on YouTube */}
-      <View style={[styles.touchBlocker, { top: 0, left: 0, right: 0, height: 52 }]} />
-
-      {/* BOTTOM-RIGHT ZONE — blocks the recommendation card AND the 
-          YouTube watermark. Covers the right 55% of the bottom 40% of the player.
-          This leaves the play/pause button and timeline on the left side accessible. */}
-      <View style={[styles.touchBlocker, { 
-        bottom: 0, 
-        right: 0, 
-        width: Math.round(playerWidth * 0.55),
-        height: Math.round(playerHeight * 0.40),
-      }]} />
-
-      {/* END SCREEN BLOCKER — full overlay when video finishes to block 
-          all recommendation thumbnails that YouTube shows */}
-      {ended && (
-        <View style={styles.endScreenBlocker}>
+      {/* END SCREEN BLOCKER (native) — tap to replay while blocking recommendations */}
+      {Platform.OS !== 'web' && !vertical && ended && (
+        <TouchableOpacity
+          activeOpacity={0.9}
+          onPress={handleReplay}
+          style={styles.endScreenBlocker}
+        >
           <View style={styles.replayBadge}>
-            <View style={styles.replayIcon} />
+            <Ionicons name="refresh" size={28} color="#FFFFFF" />
           </View>
-        </View>
+        </TouchableOpacity>
       )}
     </View>
   );
@@ -107,6 +235,20 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     zIndex: 999,
   },
+  centerTapZone: {
+    position: 'absolute',
+    zIndex: 998,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pausedBadge: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   endScreenBlocker: {
     position: 'absolute',
     top: 0,
@@ -122,23 +264,10 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: 'rgba(255,255,255,0.15)',
+    backgroundColor: 'rgba(255,255,255,0.18)',
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.4)',
-  },
-  replayIcon: {
-    width: 0,
-    height: 0,
-    borderStyle: 'solid',
-    borderLeftWidth: 18,
-    borderBottomWidth: 12,
-    borderTopWidth: 12,
-    borderLeftColor: '#FFFFFF',
-    borderRightColor: 'transparent',
-    borderBottomColor: 'transparent',
-    borderTopColor: 'transparent',
-    marginLeft: 5,
+    borderColor: 'rgba(255,255,255,0.45)',
   },
 });

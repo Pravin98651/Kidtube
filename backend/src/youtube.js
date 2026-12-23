@@ -121,15 +121,16 @@ async function filterAndGetVideos(videoIds, disableShorts = true, blockedCategor
       );
 
       // If any shorts criteria met (and disableShorts is true), category is blocked, or keyword matches, skip it
-      if ((disableShorts && (isShortDuration || hasShortsTag || hasShortsInTitleDesc)) || isBlockedCategory || containsBlockedKeyword) {
+      const isShort = isShortDuration || hasShortsTag || hasShortsInTitleDesc;
+      if ((disableShorts && isShort) || isBlockedCategory || containsBlockedKeyword) {
         continue;
       }
       
-      candidateVideos.push(video);
+      candidateVideos.push({ video, isShort });
     }
 
     // --- FORMAT APPROVED VIDEOS ---
-    const approvedVideos = candidateVideos.map(video => ({
+    const approvedVideos = candidateVideos.map(({ video, isShort }) => ({
       videoId: video.id || '',
       title: video.snippet.title || '',
       description: video.snippet.description || '',
@@ -138,6 +139,7 @@ async function filterAndGetVideos(videoIds, disableShorts = true, blockedCategor
       channelTitle: video.snippet.channelTitle || 'Unknown Channel',
       categoryId: video.snippet.categoryId || '',
       duration: parseDurationToSeconds(video.contentDetails.duration) || 0,
+      isShort,
       publishedAt: video.snippet.publishedAt || new Date().toISOString()
     }));
 

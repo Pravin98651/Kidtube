@@ -40,7 +40,7 @@ router.post('/', async (req, res) => {
         }
 
         if (newVideoIds.length > 0) {
-          const approvedVideos = await youtube.filterAndGetVideos(newVideoIds, true, [], []);
+          const approvedVideos = await youtube.filterAndGetVideos(newVideoIds, false, [], []);
           totalProcessed += newVideoIds.length;
           totalAdded += approvedVideos.length;
 

@@ -3,9 +3,27 @@ const { db, admin } = require('../firebase');
 const authenticate = require('../middleware/authenticate');
 const { requireBody, requireQuery } = require('../middleware/validate');
 
+// Short in-memory cache so repeated feed loads respond immediately without hitting Firestore
+const FEED_CACHE_TTL_MS = 60 * 1000;
+const feedCache = new Map();
+
+function invalidateChildFeedCache(uid, childId) {
+  const prefix = `${uid}:${childId}:`;
+  for (const key of feedCache.keys()) {
+    if (key.startsWith(prefix)) feedCache.delete(key);
+  }
+}
+
 // GET /api/videos?childId=xxx — fetch videos for a child's feed
 router.get('/', authenticate, requireQuery('childId'), async (req, res) => {
-  const { childId, includeHidden } = req.query;
+  const { childId, includeHidden, channelId } = req.query;
+  const cacheKey = `${req.user.uid}:${childId}:${channelId || 'all'}:${includeHidden || 'false'}`;
+
+  const cached = feedCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.set('Cache-Control', 'private, max-age=30');
+    return res.status(200).json(cached.data);
+  }
 
   try {
     const childRef = db
@@ -53,13 +71,17 @@ router.get('/', authenticate, requireQuery('childId'), async (req, res) => {
       for (const video of latest50) {
         const isHidden = hiddenVideos.includes(video.id);
         if (includeHidden === 'true' || !isHidden) {
-          videos.push({ ...video, isHidden });
+          // Omit heavy description text from feed payload to keep responses fast & lightweight
+          const { description: _desc, ...lightVideo } = video;
+          videos.push({ ...lightVideo, isHidden });
         }
       }
     }
 
     // Finally, sort all the combined videos across all channels by newest first
     videos.sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt));
+    feedCache.set(cacheKey, { data: videos, expiresAt: Date.now() + FEED_CACHE_TTL_MS });
+    res.set('Cache-Control', 'private, max-age=30');
     res.status(200).json(videos);
   } catch (err) {
     console.error('[videos] fetch error:', err.message);
@@ -78,6 +100,7 @@ router.post('/hide', authenticate, requireBody('childId', 'videoId'), async (req
       .doc(childId)
       .update({ hiddenVideos: admin.firestore.FieldValue.arrayUnion(videoId) });
 
+    invalidateChildFeedCache(req.user.uid, childId);
     res.status(200).json({ success: true });
   } catch (err) {
     console.error('[videos] hide error:', err.message);
@@ -96,6 +119,7 @@ router.post('/unhide', authenticate, requireBody('childId', 'videoId'), async (r
       .doc(childId)
       .update({ hiddenVideos: admin.firestore.FieldValue.arrayRemove(videoId) });
 
+    invalidateChildFeedCache(req.user.uid, childId);
     res.status(200).json({ success: true });
   } catch (err) {
     console.error('[videos] unhide error:', err.message);
