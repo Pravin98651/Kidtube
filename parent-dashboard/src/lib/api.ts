@@ -77,6 +77,10 @@ export const api = {
 
   // ─── Channels ───────────────────────────────────────────────────────────────
   channels: {
+    search: (q: string) =>
+      apiFetch<Array<{ channelId: string; title: string; description: string; thumbnail: string }>>(
+        `/api/channels/search?q=${encodeURIComponent(q)}`
+      ),
     list: (childId: string) => apiFetch<any[]>(`/api/channels?childId=${childId}`),
     add: (query: string, childId: string) =>
       apiFetch('/api/channels', { method: 'POST', body: JSON.stringify({ query, childId }) }),

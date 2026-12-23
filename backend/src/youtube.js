@@ -42,7 +42,50 @@ async function resolveChannelId(query) {
 }
 
 /**
+ * Fetches a single page of video IDs from a channel's uploads playlist.
+ * Returns { videoIds, nextPageToken, uploadsPlaylistId } for cursor-based infinite scroll.
+ */
+async function fetchChannelVideosPage(channelId, pageToken = undefined, maxResults = 50, knownPlaylistId = null) {
+  try {
+    let uploadsPlaylistId = knownPlaylistId;
+    if (!uploadsPlaylistId) {
+      const channelRes = await youtube.channels.list({
+        part: 'contentDetails',
+        id: channelId,
+      });
+      if (!channelRes.data.items || channelRes.data.items.length === 0) {
+        return { videoIds: [], nextPageToken: null, uploadsPlaylistId: null };
+      }
+      uploadsPlaylistId = channelRes.data.items[0].contentDetails.relatedPlaylists.uploads;
+    }
+
+    const batchSize = Math.min(50, Math.max(1, maxResults));
+    const playlistRes = await youtube.playlistItems.list({
+      part: 'snippet',
+      playlistId: uploadsPlaylistId,
+      maxResults: batchSize,
+      ...(pageToken ? { pageToken } : {}),
+    });
+
+    const items = playlistRes.data.items || [];
+    const videoIds = items
+      .map((item) => item.snippet?.resourceId?.videoId)
+      .filter(Boolean);
+
+    return {
+      videoIds,
+      nextPageToken: playlistRes.data.nextPageToken || null,
+      uploadsPlaylistId,
+    };
+  } catch (error) {
+    console.error('Error fetching channel videos page:', error);
+    throw error;
+  }
+}
+
+/**
  * Fetches recent video IDs from a channel's uploads playlist.
+ * Automatically paginates via nextPageToken when maxResults > 50.
  */
 async function fetchChannelVideos(channelId, maxResults = 50) {
   try {
@@ -57,15 +100,29 @@ async function fetchChannelVideos(channelId, maxResults = 50) {
     }
 
     const uploadsPlaylistId = channelRes.data.items[0].contentDetails.relatedPlaylists.uploads;
+    const videoIds = [];
+    let pageToken = undefined;
 
-    // Fetch videos from the playlist
-    const playlistRes = await youtube.playlistItems.list({
-      part: 'snippet',
-      playlistId: uploadsPlaylistId,
-      maxResults: maxResults
-    });
+    while (videoIds.length < maxResults) {
+      const batchSize = Math.min(50, maxResults - videoIds.length);
+      const playlistRes = await youtube.playlistItems.list({
+        part: 'snippet',
+        playlistId: uploadsPlaylistId,
+        maxResults: batchSize,
+        ...(pageToken ? { pageToken } : {}),
+      });
 
-    return playlistRes.data.items.map(item => item.snippet.resourceId.videoId);
+      const items = playlistRes.data.items || [];
+      for (const item of items) {
+        const vid = item.snippet?.resourceId?.videoId;
+        if (vid) videoIds.push(vid);
+      }
+
+      pageToken = playlistRes.data.nextPageToken;
+      if (!pageToken || items.length === 0) break;
+    }
+
+    return videoIds;
   } catch (error) {
     console.error('Error fetching channel videos:', error);
     throw error;
@@ -95,14 +152,20 @@ async function filterAndGetVideos(videoIds, disableShorts = true, blockedCategor
 
 
   try {
-    const res = await youtube.videos.list({
-      part: 'snippet,contentDetails',
-      id: videoIds.join(',')
-    });
+    // YouTube videos.list accepts max 50 IDs per request — chunk them cleanly
+    const allItems = [];
+    for (let i = 0; i < videoIds.length; i += 50) {
+      const chunk = videoIds.slice(i, i + 50);
+      const res = await youtube.videos.list({
+        part: 'snippet,contentDetails',
+        id: chunk.join(',')
+      });
+      if (res.data.items) allItems.push(...res.data.items);
+    }
 
     const candidateVideos = [];
 
-    for (const video of res.data.items) {
+    for (const video of allItems) {
       const categoryId = video.snippet.categoryId;
       const durationStr = video.contentDetails.duration;
       const durationSecs = parseDurationToSeconds(durationStr);
@@ -150,8 +213,36 @@ async function filterAndGetVideos(videoIds, disableShorts = true, blockedCategor
   }
 }
 
+/**
+ * Searches YouTube for channels matching a free-text query (e.g. "Blippi").
+ */
+async function searchChannels(query, maxResults = 6) {
+  try {
+    const response = await youtube.search.list({
+      part: 'snippet',
+      q: query,
+      type: 'channel',
+      maxResults,
+    });
+    return (response.data.items || []).map((item) => ({
+      channelId: item.snippet.channelId || item.id?.channelId || '',
+      title: item.snippet.title || '',
+      description: item.snippet.description || '',
+      thumbnail:
+        item.snippet.thumbnails?.medium?.url ||
+        item.snippet.thumbnails?.default?.url ||
+        '',
+    })).filter((c) => c.channelId);
+  } catch (error) {
+    console.error('Error searching channels:', error);
+    throw error;
+  }
+}
+
 module.exports = {
   resolveChannelId,
+  searchChannels,
   fetchChannelVideos,
+  fetchChannelVideosPage,
   filterAndGetVideos
 };

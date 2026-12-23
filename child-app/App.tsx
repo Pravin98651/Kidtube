@@ -192,11 +192,18 @@ export default function App() {
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
 
-  // Data
+  // Data & Infinite Scroll Pagination
+  const PAGE_SIZE = 20;
   const [videos, setVideos] = useState<Video[]>([]);
   const [categories, setCategories] = useState<string[]>(['All']);
   const [watchHistory, setWatchHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [hasMoreOlder, setHasMoreOlder] = useState(true);
+  const nextOffsetRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const autoFillAttemptsRef = useRef(0);
 
   // Shorts viewport measurement for exact 1:1 paging
   const [shortsViewport, setShortsViewport] = useState({ width: 400, height: 640 });
@@ -262,14 +269,29 @@ export default function App() {
       } catch (e) {}
 
       setLoading(true);
-      const [vids, hist] = await Promise.all([
-        api.getVideos(selectedChild.id),
+      setHasMore(true);
+      setHasMoreOlder(true);
+      nextOffsetRef.current = 0;
+      autoFillAttemptsRef.current = 0;
+      const [pageRes, hist] = await Promise.all([
+        api.getVideosPage(selectedChild.id, 0, PAGE_SIZE),
         api.getHistory(selectedChild.id),
       ]);
-      if (vids) {
-        setVideos(vids);
-        AsyncStorage.setItem(`kidtube_cached_videos_${selectedChild.id}`, JSON.stringify(vids));
-        const uniqueChannelTitles = Array.from(new Set(vids.map((v: any) => v.channelTitle))).filter(Boolean);
+      if (pageRes) {
+        const pageVideos: Video[] = Array.isArray(pageRes)
+          ? pageRes
+          : Array.isArray(pageRes.videos)
+          ? pageRes.videos
+          : [];
+        const more = Array.isArray(pageRes) ? false : Boolean(pageRes.hasMore);
+        pageVideos.sort(
+          (a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime()
+        );
+        setVideos(pageVideos);
+        setHasMore(more);
+        nextOffsetRef.current = pageVideos.length;
+        AsyncStorage.setItem(`kidtube_cached_videos_${selectedChild.id}`, JSON.stringify(pageVideos));
+        const uniqueChannelTitles = Array.from(new Set(pageVideos.map((v: any) => v.channelTitle))).filter(Boolean);
         setCategories(['All', ...uniqueChannelTitles] as string[]);
       }
       if (hist) {
@@ -287,6 +309,80 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, selectedChild?.id]);
 
+  // LOAD NEXT PAGE ON SCROLL (ordered newest-first by publishedAt)
+  // 1) Serves remaining cached videos from Firestore
+  // 2) Once Firestore is exhausted, pulls older pages directly from YouTube via /api/videos/load-more
+  const loadMoreVideos = useCallback(async () => {
+    if (!token || !selectedChild || loadingMoreRef.current || loading) return;
+    if (!hasMore && !hasMoreOlder) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const mergeNewVideos = (newVids: Video[]) => {
+        if (newVids.length === 0) return;
+        nextOffsetRef.current += newVids.length;
+        setVideos((prev) => {
+          const seen = new Set(prev.map((v) => v.videoId));
+          const merged = [...prev, ...newVids.filter((v) => !seen.has(v.videoId))];
+          merged.sort(
+            (a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime()
+          );
+          const uniqueChannelTitles = Array.from(new Set(merged.map((v) => v.channelTitle))).filter(Boolean);
+          setCategories(['All', ...uniqueChannelTitles]);
+          return merged;
+        });
+      };
+
+      if (hasMore) {
+        const pageRes = await api.getVideosPage(selectedChild.id, nextOffsetRef.current, PAGE_SIZE);
+        if (pageRes) {
+          const newVids: Video[] = Array.isArray(pageRes)
+            ? []
+            : Array.isArray(pageRes.videos)
+            ? pageRes.videos
+            : [];
+          const more = Array.isArray(pageRes) ? false : Boolean(pageRes.hasMore);
+          mergeNewVideos(newVids);
+          setHasMore(more && newVids.length > 0);
+          if (more || newVids.length > 0) return;
+        } else {
+          setHasMore(false);
+        }
+      }
+
+      // Firestore cache exhausted — fetch older videos directly from YouTube
+      if (hasMoreOlder) {
+        const olderRes = await api.loadMoreFromYouTube(selectedChild.id);
+        if (olderRes) {
+          setHasMoreOlder(Boolean(olderRes.hasMoreOlder));
+          if (olderRes.added > 0) {
+            const pageRes = await api.getVideosPage(selectedChild.id, nextOffsetRef.current, PAGE_SIZE);
+            if (pageRes && !Array.isArray(pageRes)) {
+              mergeNewVideos(pageRes.videos || []);
+              setHasMore(Boolean(pageRes.hasMore));
+            }
+          }
+        } else {
+          setHasMoreOlder(false);
+        }
+      }
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [token, selectedChild, hasMore, hasMoreOlder, loading, api]);
+
+  // Reliable scroll-bottom detector (fixes flaky FlatList onEndReached on React Native Web)
+  const handleFeedScroll = useCallback(
+    (e: any) => {
+      const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+      if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 600) {
+        loadMoreVideos();
+      }
+    },
+    [loadMoreVideos]
+  );
+
   // If Shorts get disabled while on Shorts tab, return to Home
   useEffect(() => {
     if (disableShorts && currentTab === 'Shorts') {
@@ -294,6 +390,77 @@ export default function App() {
       setPlayingShortId(null);
     }
   }, [disableShorts, currentTab]);
+
+  // FAST BACKGROUND SYNC: picks up newly added/removed channels & settings every 15s (and on tab focus)
+  useEffect(() => {
+    if (!token || !selectedChild) return;
+    let cancelled = false;
+
+    const silentSync = async () => {
+      // Skip background sync while user is actively paginating older videos
+      if (loadingMoreRef.current) return;
+      try {
+        const [settings, pageRes] = await Promise.all([
+          api.getSettings(),
+          api.getVideosPage(selectedChild.id, 0, Math.max(PAGE_SIZE, nextOffsetRef.current || PAGE_SIZE)),
+        ]);
+        if (cancelled) return;
+        if (settings) {
+          if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
+          if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
+        }
+        if (pageRes) {
+          const freshVideos: Video[] = Array.isArray(pageRes)
+            ? pageRes
+            : Array.isArray(pageRes.videos)
+            ? pageRes.videos
+            : [];
+          freshVideos.sort(
+            (a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime()
+          );
+          // Only trigger state update if video IDs changed (avoids unnecessary re-renders)
+          setVideos((prev) => {
+            if (
+              prev.length === freshVideos.length &&
+              prev.every((v, i) => v.videoId === freshVideos[i]?.videoId)
+            ) {
+              return prev;
+            }
+            const uniqueChannelTitles = Array.from(
+              new Set(freshVideos.map((v) => v.channelTitle))
+            ).filter(Boolean);
+            setCategories(['All', ...uniqueChannelTitles]);
+            AsyncStorage.setItem(
+              `kidtube_cached_videos_${selectedChild.id}`,
+              JSON.stringify(freshVideos)
+            );
+            return freshVideos;
+          });
+          if (!Array.isArray(pageRes) && nextOffsetRef.current <= freshVideos.length) {
+            setHasMore(Boolean(pageRes.hasMore));
+            nextOffsetRef.current = freshVideos.length;
+          }
+        }
+      } catch {}
+    };
+
+    const interval = setInterval(silentSync, 15000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        silentSync();
+      }
+    };
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [token, selectedChild?.id, api]);
 
   // SCREEN TIME TRACKING LOOP
   const timeSpentTodayRef = useRef(timeSpentToday);
@@ -410,6 +577,39 @@ export default function App() {
     [disableShorts, videos]
   );
   const regularVideos = useMemo(() => videos.filter((v) => !isShortVideo(v)), [videos]);
+
+  // Auto-fill Home feed if the initial page had mostly Shorts so scrolling always works
+  useEffect(() => {
+    if (
+      !token ||
+      !selectedChild ||
+      loading ||
+      loadingMore ||
+      currentTab !== 'Home' ||
+      activeVideo
+    ) {
+      return;
+    }
+    if (
+      regularVideos.length < 10 &&
+      (hasMore || hasMoreOlder) &&
+      autoFillAttemptsRef.current < 3
+    ) {
+      autoFillAttemptsRef.current += 1;
+      loadMoreVideos();
+    }
+  }, [
+    token,
+    selectedChild,
+    loading,
+    loadingMore,
+    currentTab,
+    activeVideo,
+    regularVideos.length,
+    hasMore,
+    hasMoreOlder,
+    loadMoreVideos,
+  ]);
 
   const filteredHomeVideos = useMemo(() => {
     let list = selectedCategory === 'All' ? regularVideos : regularVideos.filter((v) => v.channelTitle === selectedCategory);
@@ -1088,9 +1288,22 @@ export default function App() {
             maxToRenderPerBatch={5}
             windowSize={5}
             removeClippedSubviews={Platform.OS !== 'web'}
-          ListEmptyComponent={
-            <Text style={styles.emptyText}>No subscriptions yet.</Text>
-          }
+            onScroll={handleFeedScroll}
+            scrollEventThrottle={200}
+            onEndReached={loadMoreVideos}
+            onEndReachedThreshold={0.5}
+            ListFooterComponent={
+              loadingMore ? (
+                <ActivityIndicator size="small" color="#FF0000" style={{ paddingVertical: 20 }} />
+              ) : hasMore || hasMoreOlder ? (
+                <TouchableOpacity onPress={loadMoreVideos} style={styles.loadMoreBtn}>
+                  <Text style={styles.loadMoreText}>Load more videos</Text>
+                </TouchableOpacity>
+              ) : null
+            }
+            ListEmptyComponent={
+              <Text style={styles.emptyText}>No subscriptions yet.</Text>
+            }
         />
       </View>
     );
@@ -1201,6 +1414,19 @@ export default function App() {
               maxToRenderPerBatch={5}
               windowSize={5}
               removeClippedSubviews={Platform.OS !== 'web'}
+              onScroll={handleFeedScroll}
+              scrollEventThrottle={200}
+              onEndReached={loadMoreVideos}
+              onEndReachedThreshold={0.5}
+              ListFooterComponent={
+                loadingMore ? (
+                  <ActivityIndicator size="small" color="#FF0000" style={{ paddingVertical: 20 }} />
+                ) : hasMore || hasMoreOlder ? (
+                  <TouchableOpacity onPress={loadMoreVideos} style={styles.loadMoreBtn}>
+                    <Text style={styles.loadMoreText}>Load more videos</Text>
+                  </TouchableOpacity>
+                ) : null
+              }
               ListEmptyComponent={
                 loading ? (
                   <ActivityIndicator size="large" color="#FF0000" style={{ marginTop: 40 }} />
@@ -1378,6 +1604,8 @@ const styles = StyleSheet.create({
   videoSubtitle: { fontSize: 12, color: '#606060' },
   menuDotsBtn: { paddingTop: 2, paddingHorizontal: 4 },
   emptyText: { padding: 40, textAlign: 'center', color: '#606060' },
+  loadMoreBtn: { alignSelf: 'center', marginVertical: 18, paddingHorizontal: 22, paddingVertical: 10, borderRadius: 20, backgroundColor: '#F2F2F2' },
+  loadMoreText: { fontSize: 14, fontWeight: '600', color: '#0F0F0F' },
 
   // Watch View
   playerSectionPinned: { backgroundColor: '#000', width: '100%' },

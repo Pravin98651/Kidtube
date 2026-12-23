@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { db } = require('../firebase');
 const youtube = require('../youtube');
+const videosRoute = require('./videos');
 const authenticate = require('../middleware/authenticate');
 const { requireBody, requireQuery } = require('../middleware/validate');
 
@@ -31,16 +32,16 @@ router.post('/', authenticate, requireBody('query', 'childId'), async (req, res)
         const globalChannelRef = db.collection('channels').doc(channelId);
         const [globalChannelDoc, existingVideosSnap] = await Promise.all([
           globalChannelRef.get(),
-          db.collection('videos').where('channelId', '==', channelId).limit(1).get(),
+          db.collection('videos').where('channelId', '==', channelId).limit(25).get(),
         ]);
 
-        const needsIndexing = !globalChannelDoc.exists || existingVideosSnap.empty;
+        const needsIndexing = !globalChannelDoc.exists || existingVideosSnap.size < 25;
         let channelTitle = globalChannelDoc.exists
           ? globalChannelDoc.data().channelTitle
           : q;
 
         if (needsIndexing) {
-          const videoIds = await youtube.fetchChannelVideos(channelId, 20);
+          const videoIds = await youtube.fetchChannelVideos(channelId, 100);
           const approvedVideos = await youtube.filterAndGetVideos(videoIds, false, [], []);
           totalProcessed += videoIds.length;
           totalApproved += approvedVideos.length;
@@ -54,7 +55,7 @@ router.post('/', authenticate, requireBody('query', 'childId'), async (req, res)
 
           const batch = db.batch();
           for (const video of approvedVideos) {
-            batch.set(db.collection('videos').doc(video.videoId), video);
+            batch.set(db.collection('videos').doc(video.videoId), video, { merge: true });
           }
           await batch.commit();
         }
@@ -76,6 +77,11 @@ router.post('/', authenticate, requireBody('query', 'childId'), async (req, res)
       }
     }
 
+    // Clear cached feed so the child app sees newly added channels immediately
+    if (typeof videosRoute.invalidateChildFeedCache === 'function') {
+      videosRoute.invalidateChildFeedCache(userId, childId);
+    }
+
     res.status(200).json({
       message: `Successfully added ${addedChannels.length} channel(s).`,
       addedChannels,
@@ -86,6 +92,21 @@ router.post('/', authenticate, requireBody('query', 'childId'), async (req, res)
   } catch (err) {
     console.error('[channels] batch error:', err.message);
     res.status(500).json({ error: 'Internal server error while adding channels.' });
+  }
+});
+
+// GET /api/channels/search?q=xxx — search YouTube channels by name
+router.get('/search', authenticate, requireQuery('q'), async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) {
+    return res.status(200).json([]);
+  }
+  try {
+    const results = await youtube.searchChannels(q, 6);
+    res.status(200).json(results);
+  } catch (err) {
+    console.error('[channels] search error:', err.message);
+    res.status(500).json({ error: 'Failed to search YouTube channels.' });
   }
 });
 
@@ -122,6 +143,10 @@ router.delete('/:id', authenticate, requireQuery('childId'), async (req, res) =>
       .collection('subscriptions')
       .doc(id)
       .delete();
+
+    if (typeof videosRoute.invalidateChildFeedCache === 'function') {
+      videosRoute.invalidateChildFeedCache(req.user.uid, childId);
+    }
 
     res.status(200).json({ message: 'Channel removed successfully.' });
   } catch (err) {

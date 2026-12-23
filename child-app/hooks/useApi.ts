@@ -48,6 +48,19 @@ export function useApi() {
     getVideos: (childId: string) =>
       request<any[]>(`/api/videos?childId=${childId}`),
 
+    /** Fetch a paginated slice of videos sorted newest-first by publishedAt. */
+    getVideosPage: (childId: string, offset = 0, limit = 20) =>
+      request<{ videos: any[]; hasMore: boolean; total: number }>(
+        `/api/videos?childId=${childId}&offset=${offset}&limit=${limit}`
+      ),
+
+    /** Pull older videos directly from YouTube uploads playlists into Firestore. */
+    loadMoreFromYouTube: (childId: string) =>
+      request<{ added: number; hasMoreOlder: boolean }>('/api/videos/load-more', {
+        method: 'POST',
+        body: JSON.stringify({ childId }),
+      }),
+
     /** Fetch watch history for a child. */
     getHistory: (childId: string) =>
       request<any[]>(`/api/history?childId=${childId}`),

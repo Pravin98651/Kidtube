@@ -19,6 +19,13 @@ interface Channel {
   channelTitle: string;
 }
 
+interface ChannelSearchResult {
+  channelId: string;
+  title: string;
+  description: string;
+  thumbnail: string;
+}
+
 interface Video {
   id: string;
   videoId: string;
@@ -59,6 +66,9 @@ export default function Home() {
   const [watchHistory, setWatchHistory] = useState<HistoryItem[]>([]);
   const [newChannel, setNewChannel] = useState('');
   const [loadingChannel, setLoadingChannel] = useState(false);
+  const [searchResults, setSearchResults] = useState<ChannelSearchResult[]>([]);
+  const [searchingChannels, setSearchingChannels] = useState(false);
+  const [addingChannelId, setAddingChannelId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [message, setMessage] = useState<Message>({ text: '', type: '' });
 
@@ -197,6 +207,45 @@ export default function Home() {
     }
   };
 
+  // ─── Action: Search Channels by Name (debounced) ──────────────────────────
+  useEffect(() => {
+    const q = newChannel.trim();
+    if (!selectedChild || q.length < 2 || q.includes(',')) {
+      setSearchResults([]);
+      setSearchingChannels(false);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingChannels(true);
+      try {
+        const results = await api.channels.search(q);
+        setSearchResults(results);
+      } catch {
+        setSearchResults([]);
+      } finally {
+        setSearchingChannels(false);
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [newChannel, selectedChild]);
+
+  // ─── Action: Add Channel by Search Selection ──────────────────────────────
+  const handleAllowSearchResult = async (result: ChannelSearchResult) => {
+    if (!selectedChild) return;
+    setAddingChannelId(result.channelId);
+    showMessage(`Adding ${result.title}...`, 'info', 60000);
+    try {
+      const data = await api.channels.add(result.channelId, selectedChild.id) as { message?: string };
+      showMessage(data.message || `${result.title} added!`, 'success');
+      const updated = await api.channels.list(selectedChild.id);
+      setChannels(updated);
+    } catch (err: any) {
+      showMessage(err.message || `Failed to add ${result.title}.`, 'error');
+    } finally {
+      setAddingChannelId(null);
+    }
+  };
+
   // ─── Action: Add Channel ──────────────────────────────────────────────────
   const handleAddChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,7 +253,9 @@ export default function Home() {
     
     const channelToAdd = newChannel;
     setNewChannel('');
-    showMessage(`Analyzing ${channelToAdd} with AI...`, 'info', 60000);
+    setSearchResults([]);
+    showMessage(`Analyzing ${channelToAdd}...`, 'info', 60000);
+    setLoadingChannel(true);
     
     try {
       const data = await api.channels.add(channelToAdd, selectedChild.id) as { message?: string };
@@ -213,6 +264,8 @@ export default function Home() {
       setChannels(updated);
     } catch (err: any) {
       showMessage(err.message || `Failed to add ${channelToAdd}.`, 'error');
+    } finally {
+      setLoadingChannel(false);
     }
   };
 
@@ -481,12 +534,12 @@ export default function Home() {
         {/* Channel Management */}
         <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
           <h2 className="text-xl font-semibold mb-4">Add Channels for {selectedChild.name}</h2>
-          <form onSubmit={handleAddChannel} className="flex gap-4 mb-6">
+          <form onSubmit={handleAddChannel} className="flex gap-4 mb-3">
             <input
               type="text"
               value={newChannel}
               onChange={(e) => setNewChannel(e.target.value)}
-              placeholder="e.g. @Blippi, @Cocomelon"
+              placeholder="Search channel name (e.g. Blippi, National Geographic Kids) or @handle"
               disabled={loadingChannel}
               className="flex-1 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:border-gray-700"
             />
@@ -495,9 +548,57 @@ export default function Home() {
               disabled={loadingChannel || !newChannel.trim()}
               className="px-6 py-2 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white font-medium rounded-lg transition-colors"
             >
-              {loadingChannel ? 'Analyzing...' : 'Allow Channel'}
+              {loadingChannel ? 'Adding...' : 'Allow Channel'}
             </button>
           </form>
+
+          {/* Live YouTube Channel Search Results */}
+          {(searchingChannels || searchResults.length > 0) && (
+            <div className="mb-6 border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden divide-y divide-gray-100 dark:divide-gray-700 bg-gray-50 dark:bg-gray-900">
+              {searchingChannels ? (
+                <div className="p-4 text-sm text-gray-500">Searching YouTube channels...</div>
+              ) : (
+                searchResults.map((result) => {
+                  const alreadyAdded = channels.some((c) => c.channelId === result.channelId || c.id === result.channelId);
+                  const isAdding = addingChannelId === result.channelId;
+                  return (
+                    <div
+                      key={result.channelId}
+                      className="flex items-center gap-3 p-3 hover:bg-white dark:hover:bg-gray-800 transition-colors"
+                    >
+                      {result.thumbnail ? (
+                        <img
+                          src={result.thumbnail}
+                          alt={result.title}
+                          className="w-11 h-11 rounded-full object-cover flex-shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-full bg-gray-300 dark:bg-gray-700 flex-shrink-0" />
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm truncate">{result.title}</p>
+                        {result.description && (
+                          <p className="text-xs text-gray-500 truncate mt-0.5">{result.description}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={alreadyAdded || isAdding}
+                        onClick={() => handleAllowSearchResult(result)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors flex-shrink-0 ${
+                          alreadyAdded
+                            ? 'bg-gray-200 dark:bg-gray-700 text-gray-500 cursor-default'
+                            : 'bg-green-600 hover:bg-green-700 text-white disabled:opacity-50'
+                        }`}
+                      >
+                        {alreadyAdded ? 'Added ✓' : isAdding ? 'Adding...' : '+ Allow'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
 
           {message.text && !message.text.includes('Settings') && (
             <div className={`p-4 mb-6 rounded-lg text-sm flex justify-between items-center ${message.type === 'error' ? 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400' : message.type === 'info' ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400' : 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'}`}>
