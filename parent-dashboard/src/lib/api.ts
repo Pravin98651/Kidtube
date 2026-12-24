@@ -55,6 +55,22 @@ export const api = {
       apiFetch('/api/settings', { method: 'POST', body: JSON.stringify(data) }),
   },
 
+  // ─── Live State (Consolidated + ETag / SSE) ─────────────────────────────────
+  liveState: {
+    get: (childId?: string, tzOffsetMins = new Date().getTimezoneOffset()) => {
+      const qs = new URLSearchParams({ tzOffsetMins: String(tzOffsetMins) });
+      if (childId) qs.set('childId', childId);
+      return apiFetch<{
+        version: number;
+        settings: { disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean };
+        children: any[];
+        usage?: any;
+      }>(`/api/live-state?${qs.toString()}`);
+    },
+    streamUrl: (token: string) =>
+      `${BASE_URL}/api/live-state/stream?token=${encodeURIComponent(token)}`,
+  },
+
   // ─── Auth ───────────────────────────────────────────────────────────────────
   auth: {
     setDevicePassword: (password: string) =>

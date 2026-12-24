@@ -41,6 +41,26 @@ export function useApi() {
   );
 
   return useMemo(() => ({
+    /** Single consolidated control-state endpoint (settings + children + usage) with ETag support. */
+    getLiveState: (childId?: string, tzOffsetMins = new Date().getTimezoneOffset()) => {
+      const qs = new URLSearchParams({ tzOffsetMins: String(tzOffsetMins) });
+      if (childId) qs.set('childId', childId);
+      return request<{
+        version: number;
+        settings: { disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean };
+        children: any[];
+        usage?: {
+          date: string;
+          totalWatchSeconds: number;
+          totalWatchMins: number;
+          paused?: boolean;
+          pausedAll?: boolean;
+          locked: boolean;
+          reason: string | null;
+        };
+      }>(`/api/live-state?${qs.toString()}`);
+    },
+
     /** Fetch the parent's global settings (disableShorts, educationalTollbooth, pausedAll). */
     getSettings: () =>
       request<{ disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean }>('/api/settings'),

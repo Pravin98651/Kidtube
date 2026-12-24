@@ -267,6 +267,11 @@ const TOKEN_PARENT_EXPIRED = 'fb-parent-expired';
 function seedData() {
   mockDb._store.clear();
   firebaseTokens.clear();
+  const authenticate = require('../src/middleware/authenticate');
+  if (authenticate.invalidateAuthCache) {
+    authenticate.invalidateAuthCache(PARENT_A);
+    authenticate.invalidateAuthCache(PARENT_B);
+  }
 
   firebaseTokens.set(TOKEN_PARENT_A, { decoded: { email: PARENT_A } });
   firebaseTokens.set(TOKEN_PARENT_B, { decoded: { email: PARENT_B } });

@@ -6,6 +6,14 @@ const { requireParent, requireParentOrChild, requireChildAccess } = require('../
 const { evaluateVideoSafety } = require('../services/moderation');
 const { classifyEducationalCategory } = require('../services/intelligence');
 const {
+  getSharedChannelVideos,
+  setSharedChannelVideos,
+  invalidateSharedChannel,
+  invalidateAllSharedChannels,
+  getAccountVersion,
+  publishStateChange,
+} = require('../services/liveState');
+const {
   validateBody,
   validateQuery,
   validateParams,
@@ -16,9 +24,11 @@ const {
   strictString,
 } = require('../middleware/validate');
 
-// Bounded in-memory LRU/TTL cache so repeated feed loads respond immediately without unbounded RAM growth
-const FEED_CACHE_TTL_MS = 60 * 1000;
+// Bounded in-memory LRU/TTL cache so repeated feed loads respond immediately without hammering Firestore.
+// Explicitly invalidated on channel/video/hidden/load-more/sync mutations, so a 30-min TTL is safe.
+const FEED_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_FEED_CACHE_ENTRIES = 100;
+const MAX_VIDEOS_PER_CHANNEL_QUERY = 150;
 const feedCache = new Map();
 
 function setFeedCache(key, data) {
@@ -57,6 +67,11 @@ function invalidateChildFeedCache(uid, childId) {
   }
 }
 
+function invalidateAllFeedCaches() {
+  feedCache.clear();
+  invalidateAllSharedChannels();
+}
+
 // GET /api/videos?childId=xxx[&offset=0&limit=20] — PARENT or CHILD: fetch videos sorted by publishedAt
 router.get(
   '/',
@@ -86,8 +101,12 @@ router.get(
     const cacheKey = `${req.user.uid}:${childId}:${channelId || 'all'}:${includeHidden || 'false'}`;
 
     const sendResponse = (allVideos) => {
-      // Disable browser caching so parent updates reflect instantly on child refresh/sync
-      res.set('Cache-Control', 'no-store');
+      const etag = `W/"feed-${getAccountVersion(req.user.uid)}-${childId}-${offset}-${limit}-${includeHidden || 'false'}-${allVideos.length}"`;
+      res.set('ETag', etag);
+      res.set('Cache-Control', 'no-cache');
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
       if (isPaginated) {
         let startIdx = offset;
         if (decodedCursor) {
@@ -126,6 +145,7 @@ router.get(
     ]);
 
     const hiddenVideos = childDoc.data().hiddenVideos || [];
+    const hiddenSet = new Set(hiddenVideos);
     const subscribedChannelIds = subsSnapshot.docs.map((doc) => doc.id);
     const allowedVideoIds = allowedSnap.docs.map((doc) => doc.id);
 
@@ -141,24 +161,35 @@ router.get(
 
     if (targetChannelIds.length === 0 && allowedVideoIds.length === 0) return sendResponse([]);
 
-    // Fetch videos for subscribed channels
-    const videoSnapshots = await Promise.all(
-      targetChannelIds.map((cid) =>
-        db.collection('videos').where('channelId', '==', cid).get()
-      )
+    // Fetch videos for subscribed channels using the SHARED per-channel cache
+    // (1 cached copy serves ALL families following a channel; capped per channel on cache miss)
+    const videoLists = await Promise.all(
+      targetChannelIds.map(async (cid) => {
+        const cachedChannel = getSharedChannelVideos(cid);
+        if (cachedChannel) return cachedChannel;
+        const snapshot = await db
+          .collection('videos')
+          .where('channelId', '==', cid)
+          .limit(MAX_VIDEOS_PER_CHANNEL_QUERY)
+          .get();
+        const lightList = snapshot.docs.map((doc) => {
+          const { description: _desc, ...lightVideo } = doc.data();
+          return { id: doc.id, ...lightVideo };
+        });
+        setSharedChannelVideos(cid, lightList);
+        return lightList;
+      })
     );
 
     const seenIds = new Set();
     const videos = [];
-    for (const snapshot of videoSnapshots) {
-      const channelVideos = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+    for (const channelVideos of videoLists) {
       for (const video of channelVideos) {
         if (seenIds.has(video.id)) continue;
         seenIds.add(video.id);
-        const isHidden = hiddenVideos.includes(video.id);
+        const isHidden = hiddenSet.has(video.id);
         if (includeHidden === 'true' || !isHidden) {
-          const { description: _desc, ...lightVideo } = video;
-          videos.push({ ...lightVideo, isHidden });
+          videos.push({ ...video, isHidden });
         }
       }
     }
@@ -174,7 +205,7 @@ router.get(
           if (!doc.exists) continue;
           const video = { id: doc.id, ...doc.data() };
           seenIds.add(video.id);
-          const isHidden = hiddenVideos.includes(video.id);
+          const isHidden = hiddenSet.has(video.id);
           if (includeHidden === 'true' || !isHidden) {
             const { description: _desc, ...lightVideo } = video;
             videos.push({ ...lightVideo, isHidden, isIndividuallyAllowed: true });
@@ -491,6 +522,7 @@ router.post(
           );
 
           if (!exhausted) anyMoreOlder = true;
+          invalidateSharedChannel(channelId);
         } catch (chErr) {
           console.error(`[videos/load-more] channel ${channelId} error:`, chErr.message);
         }
@@ -498,6 +530,7 @@ router.post(
     );
 
     invalidateChildFeedCache(req.user.uid, childId);
+    publishStateChange(req.user.uid, { type: 'feed_updated', childId, feedChanged: true });
     res.status(200).json({ added: totalAdded, hasMoreOlder: anyMoreOlder });
   } catch (err) {
     console.error('[videos/load-more] error:', err.message);
@@ -506,4 +539,5 @@ router.post(
 });
 
 router.invalidateChildFeedCache = invalidateChildFeedCache;
+router.invalidateAllFeedCaches = invalidateAllFeedCaches;
 module.exports = router;

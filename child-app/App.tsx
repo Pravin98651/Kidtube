@@ -412,90 +412,130 @@ export default function App() {
     }
   }, [disableShorts, currentTab]);
 
-  // FAST BACKGROUND SYNC: picks up newly added/removed channels & settings every 15s (and on tab focus)
+  // REAL-TIME PUSH + SCALABLE SYNC:
+  // - Web: native SSE (/api/live-state/stream) pushes Pause/Resume/Settings in <0.5s with 0 idle Firestore reads.
+  // - Consolidated /api/live-state replaces 2 separate polls (settings + usage) with 1 cached ETag request.
+  // - Heavier content sync (playlists + videos) only runs on feedChanged SSE events, tab focus, or every 60s.
   useEffect(() => {
     if (!token || !selectedChild) return;
     let cancelled = false;
+    let lastContentSync = Date.now();
 
-    const silentSync = async () => {
-      // Skip background sync while user is actively paginating older videos
+    const applyLiveState = (settings: any, usage: any) => {
+      if (settings) {
+        if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
+        if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
+        if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
+      }
+      const nextPausedAll = settings?.pausedAll !== undefined ? Boolean(settings.pausedAll) : pausedAllRef.current;
+      const nextChildPaused = usage ? Boolean(usage.paused || usage.reason === 'paused') : Boolean(selectedChild.paused);
+      const nextIsPaused = nextPausedAll || nextChildPaused;
+
+      if (nextIsPaused !== prevPauseStateRef.current) {
+        // Reset parent override on any pause/resume transition so Resume -> Pause always re-locks
+        setOverrideUnlocked(false);
+        prevPauseStateRef.current = nextIsPaused;
+      }
+
+      if (usage) {
+        setServerLocked(Boolean(usage.locked));
+        setLockReason(usage.reason || null);
+        setSelectedChild((prev: any) => (prev && Boolean(prev.paused) !== nextChildPaused ? { ...prev, paused: nextChildPaused } : prev));
+        setChildren((prev) =>
+          prev.map((c) => (c.id === selectedChild.id && Boolean(c.paused) !== nextChildPaused ? { ...c, paused: nextChildPaused } : c))
+        );
+        if (typeof usage.totalWatchMins === 'number') {
+          setTimeSpentToday(usage.totalWatchMins);
+          timeSpentTodayRef.current = usage.totalWatchMins;
+        }
+        if (!usage.locked) setWatchRequestSent(false);
+      }
+    };
+
+    const syncContent = async () => {
+      lastContentSync = Date.now();
+      const [pls, pageRes] = await Promise.all([
+        api.getPlaylists(selectedChild.id),
+        api.getVideosPage(selectedChild.id, 0, Math.max(PAGE_SIZE, nextOffsetRef.current || PAGE_SIZE)),
+      ]);
+      if (cancelled) return;
+      if (pls) setPlaylists(pls);
+      if (pageRes) {
+        const freshVideos: Video[] = Array.isArray(pageRes)
+          ? pageRes
+          : Array.isArray(pageRes.videos)
+          ? pageRes.videos
+          : [];
+        freshVideos.sort(
+          (a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime()
+        );
+        setVideos((prev) => {
+          if (
+            prev.length === freshVideos.length &&
+            prev.every((v, i) => v.videoId === freshVideos[i]?.videoId)
+          ) {
+            return prev;
+          }
+          const uniqueChannelTitles = Array.from(
+            new Set(freshVideos.map((v) => v.channelTitle))
+          ).filter(Boolean);
+          setCategories(['All', ...uniqueChannelTitles]);
+          AsyncStorage.setItem(
+            `kidtube_cached_videos_${selectedChild.id}`,
+            JSON.stringify(freshVideos)
+          );
+          return freshVideos;
+        });
+        if (!Array.isArray(pageRes) && nextOffsetRef.current <= freshVideos.length) {
+          setHasMore(Boolean(pageRes.hasMore));
+          nextOffsetRef.current = freshVideos.length;
+        }
+      }
+    };
+
+    const silentSync = async (forceContentSync = false) => {
       if (loadingMoreRef.current) return;
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
-        const [settings, usage, pls, pageRes] = await Promise.all([
-          api.getSettings(),
-          api.getUsage(selectedChild.id),
-          api.getPlaylists(selectedChild.id),
-          api.getVideosPage(selectedChild.id, 0, Math.max(PAGE_SIZE, nextOffsetRef.current || PAGE_SIZE)),
-        ]);
+        const live = await api.getLiveState(selectedChild.id);
         if (cancelled) return;
-        if (settings) {
-          if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
-          if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
-          if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
+        if (live) {
+          applyLiveState(live.settings, live.usage);
+        } else {
+          // Graceful fallback if deployed backend lacks /api/live-state
+          const [settings, usage] = await Promise.all([api.getSettings(), api.getUsage(selectedChild.id)]);
+          if (cancelled) return;
+          applyLiveState(settings, usage);
         }
-        const nextPausedAll = settings?.pausedAll !== undefined ? Boolean(settings.pausedAll) : pausedAllRef.current;
-        const nextChildPaused = usage ? Boolean(usage.paused || usage.reason === 'paused') : Boolean(selectedChild.paused);
-        const nextIsPaused = nextPausedAll || nextChildPaused;
-
-        if (nextIsPaused !== prevPauseStateRef.current) {
-          // Reset parent override on any pause/resume transition so Resume -> Pause always re-locks
-          setOverrideUnlocked(false);
-          prevPauseStateRef.current = nextIsPaused;
-        }
-
-        if (usage) {
-          setServerLocked(Boolean(usage.locked));
-          setLockReason(usage.reason || null);
-          setSelectedChild((prev: any) => (prev && Boolean(prev.paused) !== nextChildPaused ? { ...prev, paused: nextChildPaused } : prev));
-          setChildren((prev) =>
-            prev.map((c) => (c.id === selectedChild.id && Boolean(c.paused) !== nextChildPaused ? { ...c, paused: nextChildPaused } : c))
-          );
-          if (typeof usage.totalWatchMins === 'number') {
-            setTimeSpentToday(usage.totalWatchMins);
-            timeSpentTodayRef.current = usage.totalWatchMins;
-          }
-          if (!usage.locked) setWatchRequestSent(false);
-        }
-        if (pls) setPlaylists(pls);
-        if (pageRes) {
-          const freshVideos: Video[] = Array.isArray(pageRes)
-            ? pageRes
-            : Array.isArray(pageRes.videos)
-            ? pageRes.videos
-            : [];
-          freshVideos.sort(
-            (a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime()
-          );
-          // Only trigger state update if video IDs changed (avoids unnecessary re-renders)
-          setVideos((prev) => {
-            if (
-              prev.length === freshVideos.length &&
-              prev.every((v, i) => v.videoId === freshVideos[i]?.videoId)
-            ) {
-              return prev;
-            }
-            const uniqueChannelTitles = Array.from(
-              new Set(freshVideos.map((v) => v.channelTitle))
-            ).filter(Boolean);
-            setCategories(['All', ...uniqueChannelTitles]);
-            AsyncStorage.setItem(
-              `kidtube_cached_videos_${selectedChild.id}`,
-              JSON.stringify(freshVideos)
-            );
-            return freshVideos;
-          });
-          if (!Array.isArray(pageRes) && nextOffsetRef.current <= freshVideos.length) {
-            setHasMore(Boolean(pageRes.hasMore));
-            nextOffsetRef.current = freshVideos.length;
-          }
+        if (forceContentSync || Date.now() - lastContentSync >= 60000) {
+          await syncContent();
         }
       } catch {}
     };
 
-    const interval = setInterval(silentSync, 5000);
+    // Connect SSE on Web for instant push (<0.5s pause/resume, 0 idle Firestore reads)
+    let es: EventSource | null = null;
+    if (Platform.OS === 'web' && typeof EventSource !== 'undefined') {
+      es = new EventSource(`${baseUrl}/api/live-state/stream?token=${encodeURIComponent(token)}`);
+      es.addEventListener('state', (evt: MessageEvent) => {
+        try {
+          const payload = JSON.parse(evt.data);
+          silentSync(Boolean(payload?.feedChanged));
+        } catch {
+          silentSync(false);
+        }
+      });
+      es.onerror = () => {
+        // Fallback interval below keeps state in sync if SSE disconnects
+      };
+    }
+
+    // Native RN (no EventSource) polls consolidated endpoint every 15s; Web with SSE uses 30s safety net
+    const pollMs = es ? 30000 : 15000;
+    const interval = setInterval(() => silentSync(false), pollMs);
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        silentSync();
+        silentSync(true);
       }
     };
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -503,20 +543,23 @@ export default function App() {
     }
     return () => {
       cancelled = true;
+      if (es) es.close();
       clearInterval(interval);
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, [token, selectedChild?.id, api]);
+  }, [token, selectedChild?.id, api, baseUrl]);
 
-  // Also poll global settings while on "Who's Watching?" so Pause All locks even before picking a profile
+  // Also listen to SSE on "Who's Watching?" for instant Pause All (skip when tab is hidden)
   useEffect(() => {
     if (!token || selectedChild) return;
     let cancelled = false;
     const pollGlobal = async () => {
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
-        const settings = await api.getSettings();
+        const live = await api.getLiveState();
+        const settings = live?.settings || (await api.getSettings());
         if (cancelled || !settings) return;
         if (settings.pausedAll !== undefined) {
           const nextPausedAll = Boolean(settings.pausedAll);
@@ -530,12 +573,20 @@ export default function App() {
         if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
       } catch {}
     };
-    const interval = setInterval(pollGlobal, 5000);
+
+    let es: EventSource | null = null;
+    if (Platform.OS === 'web' && typeof EventSource !== 'undefined') {
+      es = new EventSource(`${baseUrl}/api/live-state/stream?token=${encodeURIComponent(token)}`);
+      es.addEventListener('state', () => pollGlobal());
+    }
+
+    const interval = setInterval(pollGlobal, es ? 30000 : 15000);
     return () => {
       cancelled = true;
+      if (es) es.close();
       clearInterval(interval);
     };
-  }, [token, selectedChild, api]);
+  }, [token, selectedChild, api, baseUrl]);
 
   // SCREEN TIME TRACKING LOOP
   const timeSpentTodayRef = useRef(timeSpentToday);

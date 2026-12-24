@@ -18,6 +18,7 @@ const {
   clearLoginFailures,
 } = require('../middleware/rateLimit');
 const { verifyPassword, verifyLegacyPlaintext } = require('../utils/password');
+const { publishStateChange } = require('../services/liveState');
 
 const MAX_HEARTBEAT_DELTA_SECONDS = 300; // Cap single heartbeat credit to 5 minutes
 
@@ -225,6 +226,7 @@ router.post(
         requestedAt: new Date().toISOString(),
       };
       await requestRef.set(entry);
+      publishStateChange(req.user.uid, { type: 'watch_request_created', childId: req.targetChildId });
       return res.status(201).json(entry);
     } catch (err) {
       console.error('[usage] request-more error:', err.message);
@@ -313,6 +315,7 @@ router.post(
       if (result.alreadyHandled) {
         return res.status(409).json({ error: `Request already ${result.status}.` });
       }
+      publishStateChange(req.user.uid, { type: 'watch_request_responded', childId: req.body.childId });
       return res.status(200).json({ success: true, ...result });
     } catch (err) {
       console.error('[usage] respond error:', err.message);
@@ -391,6 +394,12 @@ router.post(
         resumedAll = true;
       }
 
+      publishStateChange(req.user.uid, {
+        type: 'override_unlock',
+        childId: childId || null,
+        paused: false,
+        ...(resumedAll ? { pausedAll: false } : {}),
+      });
       return res.status(200).json({
         success: true,
         resumedChildId: childId || null,

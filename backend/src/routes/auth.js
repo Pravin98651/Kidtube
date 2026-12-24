@@ -253,6 +253,7 @@ router.post(
         },
         { merge: true }
       );
+    authenticate.invalidateAuthCache(email);
     return res.status(200).json({ message: 'Device password updated successfully.' });
   } catch (err) {
     if (err && err.code === 'SCRYPT_OVERLOADED') {

@@ -324,5 +324,32 @@ describe('Features 5–13: Usage, Cursors, Sync Jobs, Moderation, Deletion, Obse
     assert.equal(ovChild.body.resumedAll, true);
     assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: d2.body.token })).body.pausedAll, false);
     assert.equal((await httpRequest(server, 'GET', `/api/usage?childId=${CHILD_ID}`, { token: d2.body.token })).body.locked, false);
+
+    // 7. Consolidated /api/live-state ETag (304) + instant version bump & pub/sub event
+    const liveStateSvc = require('../../src/services/liveState');
+    const receivedEvents = [];
+    const unsubscribe = liveStateSvc.subscribe(PARENT, (evt) => receivedEvents.push(evt));
+
+    const firstLive = await httpRequest(server, 'GET', `/api/live-state?childId=${CHILD_ID}`, { token: d2.body.token });
+    assert.equal(firstLive.status, 200);
+    assert.ok(firstLive.headers.etag);
+    const notMod = await httpRequest(server, 'GET', `/api/live-state?childId=${CHILD_ID}`, {
+      token: d2.body.token,
+      headers: { 'If-None-Match': firstLive.headers.etag },
+    });
+    assert.equal(notMod.status, 304);
+
+    assert.equal((await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/pause`, { token: FB_PARENT, body: { paused: true } })).status, 200);
+    assert.equal(receivedEvents.some((e) => e.type === 'child_pause' && e.paused === true), true);
+
+    const updatedLive = await httpRequest(server, 'GET', `/api/live-state?childId=${CHILD_ID}`, {
+      token: d2.body.token,
+      headers: { 'If-None-Match': firstLive.headers.etag },
+    });
+    assert.equal(updatedLive.status, 200);
+    assert.equal(updatedLive.body.usage.locked, true);
+    assert.equal(updatedLive.body.usage.reason, 'paused');
+    assert.ok(updatedLive.body.version > firstLive.body.version);
+    unsubscribe();
   });
 });

@@ -42,6 +42,7 @@ router.post(
         revoked: true,
         revokedAt: new Date().toISOString(),
       });
+      authenticate.invalidateDeviceCache(req.user.uid, deviceId);
       return res.status(200).json({ success: true, message: 'Device revoked successfully.' });
     } catch (err) {
       console.error('[devices] revoke error:', err.message);
@@ -69,6 +70,7 @@ router.delete(
         return res.status(404).json({ error: 'Device not found.' });
       }
       await deviceRef.delete();
+      authenticate.invalidateDeviceCache(req.user.uid, deviceId);
       return res.status(200).json({ success: true, message: 'Device removed.' });
     } catch (err) {
       console.error('[devices] delete error:', err.message);

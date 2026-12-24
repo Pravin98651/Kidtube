@@ -205,22 +205,66 @@ export default function Home() {
       })
       .catch(console.error);
 
-    // Sync pause/resume state every 5s (e.g. after Parent Override on a child device)
-    const syncPauseState = () => {
-      Promise.all([api.settings.get(), api.children.list()])
-        .then(([settings, kids]) => {
-          setPausedAll(Boolean(settings.pausedAll));
-          setChildren(kids);
-          setSelectedChild((prev) => {
-            if (!prev) return null;
-            const fresh = kids.find((k) => k.id === prev.id);
-            return fresh ? { ...prev, paused: fresh.paused } : prev;
-          });
+    // Real-time SSE push for instant Parent Override / Watch Request updates (0 idle Firestore reads)
+    const syncLiveState = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      api.liveState
+        .get()
+        .then((live) => {
+          setPausedAll(Boolean(live.settings?.pausedAll));
+          setDisableShorts(live.settings?.disableShorts ?? true);
+          setEducationalTollbooth(live.settings?.educationalTollbooth ?? false);
+          if (Array.isArray(live.children)) {
+            setChildren(live.children);
+            setSelectedChild((prev) => {
+              if (!prev) return null;
+              const fresh = live.children.find((k) => k.id === prev.id);
+              return fresh ? { ...prev, paused: fresh.paused } : prev;
+            });
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          // Graceful fallback if deployed backend hasn't rolled out /api/live-state yet
+          Promise.all([api.settings.get(), api.children.list()])
+            .then(([settings, kids]) => {
+              setPausedAll(Boolean(settings.pausedAll));
+              setChildren(kids);
+              setSelectedChild((prev) => {
+                if (!prev) return null;
+                const fresh = kids.find((k) => k.id === prev.id);
+                return fresh ? { ...prev, paused: fresh.paused } : prev;
+              });
+            })
+            .catch(() => {});
+        });
     };
-    const interval = setInterval(syncPauseState, 5000);
-    return () => clearInterval(interval);
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      es = new EventSource(api.liveState.streamUrl(tk));
+      es.addEventListener('state', () => syncLiveState());
+      es.onerror = () => {
+        // Keep silent; low-frequency fallback timer below handles temporary disconnects
+      };
+    }
+
+    // Low-frequency 30s fallback (only when visible) in case SSE is blocked by a proxy
+    const interval = setInterval(syncLiveState, 30000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncLiveState();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      if (es) es.close();
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [router]);
 
   // ─── Child-Specific Data ──────────────────────────────────────────────────

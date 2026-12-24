@@ -15,6 +15,7 @@ const express = require('express');
 const cors = require('cors');
 const { validateSecrets } = require('./src/config/secrets');
 const { requestLogger, getMetricsSnapshot } = require('./src/utils/logger');
+const { getLiveStats } = require('./src/services/liveState');
 const authenticate = require('./src/middleware/authenticate');
 const { requireParent } = require('./src/middleware/authorize');
 
@@ -59,7 +60,7 @@ app.get('/health', (_req, res) => {
 });
 
 app.get('/api/metrics', authenticate, requireParent, (_req, res) => {
-  res.status(200).json(getMetricsSnapshot());
+  res.status(200).json({ ...getMetricsSnapshot(), live: getLiveStats() });
 });
 
 // ─── Route Modules ────────────────────────────────────────────────────────────
@@ -76,6 +77,7 @@ app.use('/api/account', require('./src/routes/account'));
 app.use('/api/assistant', require('./src/routes/assistant'));
 app.use('/api/insights', require('./src/routes/insights'));
 app.use('/api/sync', require('./src/routes/sync'));
+app.use('/api/live-state', require('./src/routes/live'));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((_req, res) => {

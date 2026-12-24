@@ -3,6 +3,7 @@ const { db } = require('../firebase');
 const authenticate = require('../middleware/authenticate');
 const { requireParent, requireParentOrChild } = require('../middleware/authorize');
 const { validateBody, strictBoolean } = require('../middleware/validate');
+const { publishStateChange } = require('../services/liveState');
 
 const DEFAULT_SETTINGS = {
   disableShorts: true,
@@ -56,6 +57,10 @@ router.post(
         .doc('global')
         .set(update, { merge: true });
 
+      publishStateChange(req.user.uid, {
+        type: 'settings_updated',
+        ...(update.pausedAll !== undefined ? { pausedAll: update.pausedAll } : {}),
+      });
       return res.status(200).json({ message: 'Settings updated.', settings: update });
     } catch (err) {
       console.error('[settings] update error:', err.message);

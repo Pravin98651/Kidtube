@@ -39,6 +39,7 @@ router.delete('/', authenticate, requireParent, async (req, res) => {
     await deleteSubcollection(userRef, 'settings');
     await deleteSubcollection(db.collection('accounts').doc(uid), 'devices');
     await db.collection('accounts').doc(uid).delete();
+    authenticate.invalidateAuthCache(uid);
 
     return res.status(200).json({
       success: true,

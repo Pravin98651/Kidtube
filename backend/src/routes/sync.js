@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { getSyncSecret, safeCompareSecrets } = require('../config/secrets');
 const { runChannelSyncJob } = require('../services/syncJob');
+const { invalidateAllFeedCaches } = require('./videos');
 
 const MAX_VIDEOS_PER_CHANNEL = 5;
 
@@ -32,6 +33,10 @@ router.post('/', async (req, res) => {
       maxVideosPerChannel: MAX_VIDEOS_PER_CHANNEL,
       triggeredBy: 'cron',
     });
+
+    if (summary.newVideosAdded > 0 && typeof invalidateAllFeedCaches === 'function') {
+      invalidateAllFeedCaches();
+    }
 
     return res.status(200).json({
       message: 'Nightly sync completed.',

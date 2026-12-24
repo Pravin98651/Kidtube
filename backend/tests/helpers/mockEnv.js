@@ -269,6 +269,7 @@ function setupMockBackend({ youtubeOverrides = {} } = {}) {
     app.use('/api/assistant', require('../../src/routes/assistant'));
     app.use('/api/insights', require('../../src/routes/insights'));
     app.use('/api/sync', require('../../src/routes/sync'));
+    app.use('/api/live-state', require('../../src/routes/live'));
     app.use((err, _req, res, _next) => {
       if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
         return res.status(400).json({
@@ -287,11 +288,11 @@ function setupMockBackend({ youtubeOverrides = {} } = {}) {
   return { mockDb, firebaseTokens, createApp };
 }
 
-function httpRequest(server, method, urlPath, { token, body, rawBody, contentType = 'application/json' } = {}) {
+function httpRequest(server, method, urlPath, { token, body, rawBody, contentType = 'application/json', headers: extraHeaders = {} } = {}) {
   return new Promise((resolve, reject) => {
     const addr = server.address();
     const payload = rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : null;
-    const headers = {};
+    const headers = { ...extraHeaders };
     if (token) headers.Authorization = `Bearer ${token}`;
     if (payload !== null) {
       headers['Content-Type'] = contentType;

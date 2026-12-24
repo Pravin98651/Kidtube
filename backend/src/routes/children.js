@@ -12,6 +12,7 @@ const {
   strictTimeHHMM,
 } = require('../middleware/validate');
 const { getLocalDateAndTime } = require('./usage');
+const { publishStateChange } = require('../services/liveState');
 
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
 
@@ -64,6 +65,7 @@ router.post(
       };
 
       await childRef.set(childData);
+      publishStateChange(req.user.uid, { type: 'child_created', childId: childRef.id });
       return res.status(201).json(childData);
     } catch (err) {
       console.error('[children] create error:', err.message);
@@ -119,6 +121,7 @@ router.post(
       });
 
       await batch.commit();
+      publishStateChange(req.user.uid, { type: 'pause_all', pausedAll: paused, paused });
       return res.status(200).json({
         success: true,
         paused,
@@ -152,6 +155,7 @@ router.post(
 
     try {
       await req.childRef.set(update, { merge: true });
+      publishStateChange(req.user.uid, { type: 'profile_updated', childId: req.params.childId });
       return res.status(200).json({ success: true, updated: update });
     } catch (err) {
       console.error('[children] profile customization error:', err.message);
@@ -172,6 +176,7 @@ router.post(
     const { paused } = req.body;
     try {
       await req.childRef.set({ paused }, { merge: true });
+      publishStateChange(req.user.uid, { type: 'child_pause', childId: req.params.childId, paused });
       return res.status(200).json({ success: true, paused });
     } catch (err) {
       console.error('[children] pause error:', err.message);
@@ -205,6 +210,7 @@ router.post(
         tx.set(usageRef, { date: dateKey, bonusMins: updated }, { merge: true });
         return updated;
       });
+      publishStateChange(req.user.uid, { type: 'bonus_granted', childId: req.params.childId });
       return res.status(200).json({ success: true, date: dateKey, minutesAdded: minutes, bonusMins: nextBonus });
     } catch (err) {
       console.error('[children] bonus error:', err.message);
@@ -234,6 +240,7 @@ router.post(
 
     try {
       await req.childRef.set(update, { merge: true });
+      publishStateChange(req.user.uid, { type: 'settings_updated', childId: req.params.childId });
       return res.status(200).json({ success: true, updated: update });
     } catch (err) {
       console.error('[children] settings error:', err.message);
@@ -259,6 +266,7 @@ router.delete(
       }
       batch.delete(childRef);
       await batch.commit();
+      publishStateChange(req.user.uid, { type: 'child_deleted', childId: req.params.childId });
 
       return res.status(200).json({ success: true, message: 'Child profile deleted.' });
     } catch (err) {
