@@ -5,6 +5,7 @@ import {
   View,
   SafeAreaView,
   TouchableOpacity,
+  Pressable,
   Image,
   Platform,
   ActivityIndicator,
@@ -1050,15 +1051,22 @@ export default function App() {
   if (!selectedChild && pausedAll && !overrideUnlocked) {
     return (
       <View style={styles.sleepContainer}>
-        <Ionicons name="restaurant" size={72} color="#F97316" style={{ marginBottom: 20 }} />
+        <Pressable
+          delayLongPress={3000}
+          onLongPress={() => setShowOverrideInput(true)}
+          accessibilityLabel="Lock status icon"
+        >
+          <Ionicons name="restaurant" size={72} color="#F97316" style={{ marginBottom: 20 }} />
+        </Pressable>
         <Text style={styles.sleepTitle}>Dinner Time!</Text>
         <Text style={styles.sleepSubtitle}>Your parent paused all profiles for a little break.</Text>
-        {showOverrideInput ? (
+        {showOverrideInput && (
           <View style={{ width: '80%', maxWidth: 340, marginTop: 20 }}>
             <TextInput
               style={styles.input}
               placeholder="Parent Password"
               secureTextEntry
+              autoFocus
               value={overridePassword}
               onChangeText={setOverridePassword}
             />
@@ -1069,10 +1077,6 @@ export default function App() {
               <Text style={{ textAlign: 'center', color: '#9CA3AF' }}>Cancel</Text>
             </TouchableOpacity>
           </View>
-        ) : (
-          <TouchableOpacity style={{ marginTop: 24 }} onPress={() => setShowOverrideInput(true)}>
-            <Text style={{ textAlign: 'center', color: '#9CA3AF', fontSize: 12 }}>Parent Override</Text>
-          </TouchableOpacity>
         )}
       </View>
     );
@@ -1098,12 +1102,18 @@ export default function App() {
     const isPausedByParent = pausedAll || lockReason === 'paused' || Boolean(selectedChild.paused);
     return (
       <View style={styles.sleepContainer}>
-        <Ionicons
-          name={isPausedByParent ? 'restaurant' : 'moon'}
-          size={72}
-          color={isPausedByParent ? '#F97316' : '#FBBF24'}
-          style={{ marginBottom: 20 }}
-        />
+        <Pressable
+          delayLongPress={3000}
+          onLongPress={() => setShowOverrideInput(true)}
+          accessibilityLabel="Lock status icon"
+        >
+          <Ionicons
+            name={isPausedByParent ? 'restaurant' : 'moon'}
+            size={72}
+            color={isPausedByParent ? '#F97316' : '#FBBF24'}
+            style={{ marginBottom: 20 }}
+          />
+        </Pressable>
         <Text style={styles.sleepTitle}>
           {isPausedByParent ? 'Dinner Time!' : 'Time to Rest!'}
         </Text>
@@ -1140,6 +1150,7 @@ export default function App() {
               style={styles.input}
               placeholder="Parent Password"
               secureTextEntry
+              autoFocus
               value={overridePassword}
               onChangeText={setOverridePassword}
             />
@@ -1151,22 +1162,17 @@ export default function App() {
             </TouchableOpacity>
           </View>
         ) : (
-          <>
-            {!isPausedByParent && (
-              <TouchableOpacity
-                style={styles.switchProfileBtn}
-                onPress={() => {
-                  setSelectedChild(null);
-                  setOverrideUnlocked(false);
-                }}
-              >
-                <Text style={styles.switchProfileText}>Switch Profile</Text>
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity style={{ marginTop: 20 }} onPress={() => setShowOverrideInput(true)}>
-              <Text style={{ textAlign: 'center', color: '#9CA3AF', fontSize: 12 }}>Parent Override</Text>
+          !isPausedByParent && (
+            <TouchableOpacity
+              style={styles.switchProfileBtn}
+              onPress={() => {
+                setSelectedChild(null);
+                setOverrideUnlocked(false);
+              }}
+            >
+              <Text style={styles.switchProfileText}>Switch Profile</Text>
             </TouchableOpacity>
-          </>
+          )
         )}
       </View>
     );
