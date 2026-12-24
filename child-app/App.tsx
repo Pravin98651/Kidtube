@@ -205,6 +205,11 @@ export default function App() {
   const [serverLocked, setServerLocked] = useState(false);
   const [lockReason, setLockReason] = useState<string | null>(null);
   const [watchRequestSent, setWatchRequestSent] = useState(false);
+  const prevPauseStateRef = useRef(false);
+  const pausedAllRef = useRef(false);
+  useEffect(() => {
+    pausedAllRef.current = pausedAll;
+  }, [pausedAll]);
   const [playlists, setPlaylists] = useState<Array<{ id: string; name: string; videoIds: string[] }>>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
 
@@ -427,9 +432,23 @@ export default function App() {
           if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
           if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
         }
+        const nextPausedAll = settings?.pausedAll !== undefined ? Boolean(settings.pausedAll) : pausedAllRef.current;
+        const nextChildPaused = usage ? Boolean(usage.paused || usage.reason === 'paused') : Boolean(selectedChild.paused);
+        const nextIsPaused = nextPausedAll || nextChildPaused;
+
+        if (nextIsPaused !== prevPauseStateRef.current) {
+          // Reset parent override on any pause/resume transition so Resume -> Pause always re-locks
+          setOverrideUnlocked(false);
+          prevPauseStateRef.current = nextIsPaused;
+        }
+
         if (usage) {
           setServerLocked(Boolean(usage.locked));
           setLockReason(usage.reason || null);
+          setSelectedChild((prev: any) => (prev && Boolean(prev.paused) !== nextChildPaused ? { ...prev, paused: nextChildPaused } : prev));
+          setChildren((prev) =>
+            prev.map((c) => (c.id === selectedChild.id && Boolean(c.paused) !== nextChildPaused ? { ...c, paused: nextChildPaused } : c))
+          );
           if (typeof usage.totalWatchMins === 'number') {
             setTimeSpentToday(usage.totalWatchMins);
             timeSpentTodayRef.current = usage.totalWatchMins;
@@ -498,7 +517,14 @@ export default function App() {
       try {
         const settings = await api.getSettings();
         if (cancelled || !settings) return;
-        if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
+        if (settings.pausedAll !== undefined) {
+          const nextPausedAll = Boolean(settings.pausedAll);
+          if (nextPausedAll !== prevPauseStateRef.current) {
+            setOverrideUnlocked(false);
+            prevPauseStateRef.current = nextPausedAll;
+          }
+          setPausedAll(nextPausedAll);
+        }
         if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
         if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
       } catch {}
@@ -963,14 +989,53 @@ export default function App() {
         alert('Please log in again to verify parent password.');
         return;
       }
-      const res = await fetch(`${baseUrl}/api/login`, {
+      const res = await fetch(`${baseUrl}/api/usage/override-unlock`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, password: overridePassword }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          email: targetEmail,
+          password: overridePassword,
+          ...(selectedChild?.id ? { childId: selectedChild.id } : {}),
+        }),
       });
+
+      let ok = res.ok;
+      let resumedAll = false;
       if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        resumedAll = Boolean(data?.resumedAll);
+      } else if (res.status === 404) {
+        // Fallback for older backend deployments without /api/usage/override-unlock
+        const legacyRes = await fetch(`${baseUrl}/api/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: targetEmail, password: overridePassword }),
+        });
+        ok = legacyRes.ok;
+      }
+
+      if (ok) {
+        prevPauseStateRef.current = false;
+        if (resumedAll || !selectedChild) {
+          setPausedAll(false);
+          pausedAllRef.current = false;
+        }
+        if (selectedChild) {
+          setSelectedChild((prev: any) => (prev ? { ...prev, paused: false } : prev));
+          setChildren((prev) =>
+            prev.map((c) => (c.id === selectedChild.id || resumedAll ? { ...c, paused: false } : c))
+          );
+        } else if (resumedAll) {
+          setChildren((prev) => prev.map((c) => ({ ...c, paused: false })));
+        }
+        if (lockReason === 'paused') {
+          setServerLocked(false);
+          setLockReason(null);
+        }
         setOverrideUnlocked(true);
-        setServerLocked(false);
         setShowOverrideInput(false);
         setOverridePassword('');
       } else {

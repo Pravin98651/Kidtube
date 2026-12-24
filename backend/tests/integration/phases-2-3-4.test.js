@@ -307,5 +307,22 @@ describe('Features 5–13: Usage, Cursors, Sync Jobs, Moderation, Deletion, Obse
     assert.equal((await httpRequest(server, 'POST', `/api/devices/${d1.body.deviceId}/revoke`, { token: FB_PARENT })).status, 200);
     assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: d1.body.token })).status, 401);
     assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: d2.body.token })).status, 200);
+
+    // 6. Parent Override unlock syncs paused/pausedAll state back to server
+    assert.equal((await httpRequest(server, 'POST', '/api/children/pause-all', { token: FB_PARENT, body: { paused: true } })).status, 200);
+    assert.equal((await httpRequest(server, 'POST', '/api/usage/override-unlock', {
+      token: d2.body.token,
+      body: { email: PARENT, password: 'wrong-password', childId: CHILD_ID },
+    })).status, 401);
+    assert.equal((await httpRequest(server, 'GET', `/api/usage?childId=${CHILD_ID}`, { token: d2.body.token })).body.locked, true);
+
+    const ovChild = await httpRequest(server, 'POST', '/api/usage/override-unlock', {
+      token: d2.body.token,
+      body: { email: PARENT, password: 'pw-device-test', childId: CHILD_ID },
+    });
+    assert.equal(ovChild.status, 200);
+    assert.equal(ovChild.body.resumedAll, true);
+    assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: d2.body.token })).body.pausedAll, false);
+    assert.equal((await httpRequest(server, 'GET', `/api/usage?childId=${CHILD_ID}`, { token: d2.body.token })).body.locked, false);
   });
 });

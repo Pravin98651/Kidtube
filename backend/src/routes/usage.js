@@ -9,8 +9,15 @@ const {
   strictId,
   strictInt,
   strictString,
+  strictEmail,
   strictEnum,
 } = require('../middleware/validate');
+const {
+  loginRateLimit,
+  recordLoginFailure,
+  clearLoginFailures,
+} = require('../middleware/rateLimit');
+const { verifyPassword, verifyLegacyPlaintext } = require('../utils/password');
 
 const MAX_HEARTBEAT_DELTA_SECONDS = 300; // Cap single heartbeat credit to 5 minutes
 
@@ -310,6 +317,91 @@ router.post(
     } catch (err) {
       console.error('[usage] respond error:', err.message);
       return res.status(500).json({ error: 'Failed to respond to watch request.' });
+    }
+  }
+);
+
+// POST /api/usage/override-unlock — verify parent device password and resume paused device(s) on backend
+router.post(
+  '/override-unlock',
+  loginRateLimit,
+  authenticate,
+  requireParentOrChild,
+  validateBody({
+    email: strictEmail({ required: true }),
+    password: strictString({ required: true, min: 1, max: 128, trim: false }),
+    childId: strictId({ required: false }),
+  }),
+  async (req, res) => {
+    const { email: normalizedEmail, password, childId } = req.body;
+
+    if (normalizedEmail !== req.user.uid) {
+      return res.status(403).json({ error: 'Account mismatch for override unlock.' });
+    }
+    if (req.user.role === 'child' && req.user.childId && childId && req.user.childId !== childId) {
+      return res.status(403).json({ error: 'Access denied to this child profile.' });
+    }
+
+    try {
+      const accountDoc = await db.collection('accounts').doc(normalizedEmail).get();
+      if (!accountDoc.exists) {
+        recordLoginFailure(req);
+        return res.status(401).json({ error: 'Invalid credentials.' });
+      }
+      const accountData = accountDoc.data() || {};
+      let valid = false;
+      if (accountData.passwordHash) {
+        valid = await verifyPassword(password, accountData.passwordHash);
+      } else if (typeof accountData.password === 'string') {
+        valid = verifyLegacyPlaintext(password, accountData.password);
+      }
+      if (!valid) {
+        recordLoginFailure(req);
+        return res.status(401).json({ error: 'Invalid credentials.' });
+      }
+      clearLoginFailures(req);
+
+      const userRef = db.collection('users').doc(req.user.uid);
+      const settingsRef = userRef.collection('settings').doc('global');
+      const settingsDoc = await settingsRef.get();
+      const wasPausedAll = settingsDoc.exists && Boolean(settingsDoc.data().pausedAll);
+      let resumedAll = false;
+
+      if (childId) {
+        const childRef = userRef.collection('children').doc(childId);
+        const childDoc = await childRef.get();
+        if (!childDoc.exists) {
+          return res.status(404).json({ error: 'Child profile not found.' });
+        }
+        const batch = db.batch();
+        batch.set(childRef, { paused: false }, { merge: true });
+        if (wasPausedAll) {
+          batch.set(settingsRef, { pausedAll: false }, { merge: true });
+          resumedAll = true;
+        }
+        await batch.commit();
+      } else {
+        const childrenSnap = await userRef.collection('children').get();
+        const batch = db.batch();
+        batch.set(settingsRef, { pausedAll: false }, { merge: true });
+        childrenSnap.docs.forEach((doc) => {
+          batch.set(doc.ref, { paused: false }, { merge: true });
+        });
+        await batch.commit();
+        resumedAll = true;
+      }
+
+      return res.status(200).json({
+        success: true,
+        resumedChildId: childId || null,
+        resumedAll,
+      });
+    } catch (err) {
+      if (err && err.code === 'SCRYPT_OVERLOADED') {
+        return res.status(503).json({ error: 'Authentication service is busy. Please try again shortly.' });
+      }
+      console.error('[usage] override-unlock error:', err.message);
+      return res.status(500).json({ error: 'Failed to process override unlock.' });
     }
   }
 );

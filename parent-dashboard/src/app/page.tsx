@@ -204,6 +204,23 @@ export default function Home() {
         setDevices(devs);
       })
       .catch(console.error);
+
+    // Sync pause/resume state every 5s (e.g. after Parent Override on a child device)
+    const syncPauseState = () => {
+      Promise.all([api.settings.get(), api.children.list()])
+        .then(([settings, kids]) => {
+          setPausedAll(Boolean(settings.pausedAll));
+          setChildren(kids);
+          setSelectedChild((prev) => {
+            if (!prev) return null;
+            const fresh = kids.find((k) => k.id === prev.id);
+            return fresh ? { ...prev, paused: fresh.paused } : prev;
+          });
+        })
+        .catch(() => {});
+    };
+    const interval = setInterval(syncPauseState, 5000);
+    return () => clearInterval(interval);
   }, [router]);
 
   // ─── Child-Specific Data ──────────────────────────────────────────────────

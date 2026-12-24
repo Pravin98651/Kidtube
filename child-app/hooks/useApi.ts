@@ -94,6 +94,7 @@ export function useApi() {
         date: string;
         totalWatchSeconds: number;
         totalWatchMins: number;
+        paused?: boolean;
         locked: boolean;
         reason: string | null;
       }>(`/api/usage?childId=${childId}&tzOffsetMins=${tzOffsetMins}`),
@@ -117,6 +118,7 @@ export function useApi() {
       request<{
         totalWatchSeconds: number;
         totalWatchMins: number;
+        paused?: boolean;
         locked: boolean;
         reason: string | null;
       }>('/api/usage/session/heartbeat', {
