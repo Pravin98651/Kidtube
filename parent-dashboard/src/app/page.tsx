@@ -7,10 +7,37 @@ import { api } from '../lib/api';
 interface Child {
   id: string;
   name: string;
+  avatar?: string;
+  accentColor?: string;
+  paused?: boolean;
   stars: number;
   dailyLimitMins: number;
   bedtime: string;
   hiddenVideos: string[];
+}
+
+interface WatchRequest {
+  id: string;
+  minutes: number;
+  note?: string;
+  status: string;
+  requestedAt: string;
+}
+
+interface Playlist {
+  id: string;
+  name: string;
+  description?: string;
+  videoIds: string[];
+}
+
+interface LinkedDevice {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  childId?: string | null;
+  revoked: boolean;
+  lastSeenAt?: string;
 }
 
 interface Channel {
@@ -49,6 +76,36 @@ interface Video {
   channelId: string;
   thumbnails?: { medium?: { url: string }; high?: { url: string } };
   isHidden: boolean;
+  moderation?: {
+    status?: string;
+    riskScore?: number;
+    confidence?: number;
+    reasons?: string[];
+  };
+}
+
+interface InsightsData {
+  childId: string;
+  approvedDiversity: {
+    score: number;
+    totalVideos: number;
+    educationalRatio: number;
+    distribution: Record<string, number>;
+    topCategory: string | null;
+    recommendation: string;
+  };
+  watchedDiversity: {
+    score: number;
+    totalVideos: number;
+    educationalRatio: number;
+  };
+  flaggedForReviewCount: number;
+}
+
+interface AssistantAnswer {
+  question: string;
+  answer: string;
+  citations: Array<{ type: string; id: string; status?: string }>;
 }
 
 interface HistoryItem {
@@ -92,6 +149,22 @@ export default function Home() {
   const [videoSearchError, setVideoSearchError] = useState('');
   const [addingVideoId, setAddingVideoId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // ─── Insights & AI Parent Assistant ───────────────────────────────────────
+  const [insights, setInsights] = useState<InsightsData | null>(null);
+  const [loadingInsights, setLoadingInsights] = useState(false);
+  const [assistantQuestion, setAssistantQuestion] = useState('');
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantReply, setAssistantReply] = useState<AssistantAnswer | null>(null);
+  const [assistantError, setAssistantError] = useState('');
+
+  // ─── Pause, Bonus, Requests, Playlists & Devices ──────────────────────────
+  const [togglingPause, setTogglingPause] = useState(false);
+  const [grantingBonus, setGrantingBonus] = useState(false);
+  const [watchRequests, setWatchRequests] = useState<WatchRequest[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [devices, setDevices] = useState<LinkedDevice[]>([]);
   const [message, setMessage] = useState<Message>({ text: '', type: '' });
 
   // ─── Child Settings ───────────────────────────────────────────────────────
@@ -120,11 +193,12 @@ export default function Home() {
     if (!tk) { router.push('/login'); return; }
     if (email) setUserEmail(email);
 
-    Promise.all([api.settings.get(), api.children.list()])
-      .then(([settings, kids]) => {
+    Promise.all([api.settings.get(), api.children.list(), api.devices.list().catch(() => [])])
+      .then(([settings, kids, devs]) => {
         setDisableShorts(settings.disableShorts ?? true);
         setEducationalTollbooth(settings.educationalTollbooth ?? false);
         setChildren(kids);
+        setDevices(devs);
       })
       .catch(console.error);
   }, [router]);
@@ -142,11 +216,27 @@ export default function Home() {
       .then(setAllowedVideos)
       .catch(() => setAllowedVideos([]));
 
+    api.usage.listRequests(child.id)
+      .then(setWatchRequests)
+      .catch(() => setWatchRequests([]));
+
+    api.playlists.list(child.id)
+      .then(setPlaylists)
+      .catch(() => setPlaylists([]));
+
     setLoadingHistory(true);
     api.history.list(child.id)
       .then(setWatchHistory)
       .catch(() => setWatchHistory([]))
       .finally(() => setLoadingHistory(false));
+
+    setLoadingInsights(true);
+    setAssistantReply(null);
+    setAssistantError('');
+    api.insights.get(child.id)
+      .then(setInsights)
+      .catch(() => setInsights(null))
+      .finally(() => setLoadingInsights(false));
   }, []);
 
   useEffect(() => {
@@ -325,6 +415,115 @@ export default function Home() {
       showMessage('Video removed from allowed list.', 'success');
     } catch (err: any) {
       showMessage(err.message || 'Failed to remove video.', 'error');
+    }
+  };
+
+  const handleTogglePause = async () => {
+    if (!selectedChild) return;
+    setTogglingPause(true);
+    const nextPaused = !selectedChild.paused;
+    try {
+      await api.children.setPaused(selectedChild.id, nextPaused);
+      const updated = { ...selectedChild, paused: nextPaused };
+      setSelectedChild(updated);
+      setChildren((prev) => prev.map((c) => (c.id === selectedChild.id ? updated : c)));
+      showMessage(nextPaused ? 'Device paused! Child app will lock within 5 seconds.' : 'Device resumed!', 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to update pause state.', 'error');
+    } finally {
+      setTogglingPause(false);
+    }
+  };
+
+  const handleGrantBonus = async (mins = 15) => {
+    if (!selectedChild) return;
+    setGrantingBonus(true);
+    try {
+      await api.children.grantBonus(selectedChild.id, mins);
+      showMessage(`Granted +${mins} bonus minutes for today!`, 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to grant bonus minutes.', 'error');
+    } finally {
+      setGrantingBonus(false);
+    }
+  };
+
+  const handleRespondRequest = async (requestId: string, action: 'approve' | 'deny') => {
+    if (!selectedChild) return;
+    try {
+      await api.usage.respondRequest(selectedChild.id, requestId, action);
+      setWatchRequests((prev) => prev.filter((r) => r.id !== requestId));
+      showMessage(action === 'approve' ? 'Approved! +15 bonus minutes granted.' : 'Request denied.', 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to respond to request.', 'error');
+    }
+  };
+
+  const handleCreatePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedChild || !newPlaylistName.trim()) return;
+    try {
+      const created = await api.playlists.create(selectedChild.id, newPlaylistName.trim());
+      setPlaylists((prev) => [created, ...prev]);
+      setNewPlaylistName('');
+      showMessage(`Playlist "${created.name}" created!`, 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to create playlist.', 'error');
+    }
+  };
+
+  const handleDeletePlaylist = async (playlistId: string) => {
+    if (!selectedChild) return;
+    try {
+      await api.playlists.delete(playlistId, selectedChild.id);
+      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      showMessage('Playlist deleted.', 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to delete playlist.', 'error');
+    }
+  };
+
+  const handleAddVideoToPlaylist = async (playlistId: string, videoId: string) => {
+    if (!selectedChild || !videoId) return;
+    try {
+      await api.playlists.addVideo(playlistId, selectedChild.id, videoId);
+      setPlaylists((prev) =>
+        prev.map((p) =>
+          p.id === playlistId && !p.videoIds.includes(videoId)
+            ? { ...p, videoIds: [...p.videoIds, videoId] }
+            : p
+        )
+      );
+      showMessage('Added video to playlist!', 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to add video to playlist.', 'error');
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    try {
+      await api.devices.revoke(deviceId);
+      setDevices((prev) => prev.map((d) => (d.deviceId === deviceId ? { ...d, revoked: true } : d)));
+      showMessage('Device revoked!', 'success');
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to revoke device.', 'error');
+    }
+  };
+
+  const handleAskAssistant = async (questionOverride?: string) => {
+    if (!selectedChild) return;
+    const q = (questionOverride ?? assistantQuestion).trim();
+    if (q.length < 3) return;
+    setAssistantQuestion(q);
+    setAssistantLoading(true);
+    setAssistantError('');
+    try {
+      const res = await api.assistant.ask(selectedChild.id, q);
+      setAssistantReply(res);
+    } catch (err: any) {
+      setAssistantError(err?.message || 'Failed to get assistant response.');
+    } finally {
+      setAssistantLoading(false);
     }
   };
 
@@ -521,6 +720,43 @@ export default function Home() {
             ))}
           </section>
 
+          {/* Linked Devices & Remote Revoke */}
+          <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 mb-6">
+            <h2 className="text-xl font-semibold mb-1">Linked Child Devices</h2>
+            <p className="text-sm text-gray-500 mb-4">
+              Revoke a single tablet or phone without resetting the password for all other devices.
+            </p>
+            {devices.length === 0 ? (
+              <p className="text-sm text-gray-500">No named devices linked yet. Devices appear here when signing in with a device name.</p>
+            ) : (
+              <div className="space-y-2">
+                {devices.map((dev) => (
+                  <div
+                    key={dev.deviceId}
+                    className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-100 dark:border-gray-700"
+                  >
+                    <div>
+                      <p className="font-medium text-sm">{dev.deviceName}</p>
+                      <p className="text-xs text-gray-500">
+                        {dev.childId ? 'Bound profile' : 'Shared device'} • {dev.revoked ? 'Revoked' : 'Active'}
+                      </p>
+                    </div>
+                    {!dev.revoked ? (
+                      <button
+                        onClick={() => handleRevokeDevice(dev.deviceId)}
+                        className="px-3 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 rounded-lg"
+                      >
+                        Revoke
+                      </button>
+                    ) : (
+                      <span className="text-xs font-semibold text-gray-400">Revoked</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Device Password */}
           <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
             <h2 className="text-xl font-semibold mb-1">Child App Login Password</h2>
@@ -570,6 +806,71 @@ export default function Home() {
       </header>
 
       <main className="p-6 max-w-4xl mx-auto space-y-8 pb-12">
+
+        {/* Quick Controls: One-Tap Pause ("Dinner Time!") & +15 Bonus Minutes */}
+        <section className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-gray-800 p-5 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
+          <div>
+            <h2 className="text-lg font-semibold">
+              {selectedChild.paused ? 'Device is Paused (Dinner Time!)' : 'Quick Controls'}
+            </h2>
+            <p className="text-xs text-gray-500">
+              {selectedChild.paused
+                ? `${selectedChild.name}'s app is locked right now.`
+                : `Pause immediately locks ${selectedChild.name}'s app within 5 seconds.`}
+            </p>
+          </div>
+          <div className="flex gap-3">
+            <button
+              onClick={handleTogglePause}
+              disabled={togglingPause}
+              className={`px-4 py-2 text-sm font-semibold rounded-lg text-white transition-colors ${
+                selectedChild.paused
+                  ? 'bg-green-600 hover:bg-green-700'
+                  : 'bg-red-600 hover:bg-red-700'
+              }`}
+            >
+              {selectedChild.paused ? '▶ Resume Device' : '⏸ Pause Device'}
+            </button>
+            <button
+              onClick={() => handleGrantBonus(15)}
+              disabled={grantingBonus}
+              className="px-4 py-2 text-sm font-semibold rounded-lg bg-yellow-500 hover:bg-yellow-600 text-black transition-colors"
+            >
+              +15 Bonus Min
+            </button>
+          </div>
+        </section>
+
+        {/* Pending Watch Time Requests */}
+        {watchRequests.length > 0 && (
+          <section className="bg-amber-50 dark:bg-amber-900/20 p-5 rounded-2xl border border-amber-200 dark:border-amber-800 space-y-3">
+            <h2 className="text-base font-semibold text-amber-900 dark:text-amber-200">
+              Watch Time Requests from {selectedChild.name}
+            </h2>
+            {watchRequests.map((req) => (
+              <div key={req.id} className="flex items-center justify-between gap-3 bg-white dark:bg-gray-900 p-3 rounded-lg">
+                <div className="text-sm">
+                  <p className="font-medium">Requested +{req.minutes} minutes</p>
+                  {req.note && <p className="text-xs text-gray-500">{req.note}</p>}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => handleRespondRequest(req.id, 'approve')}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-green-600 hover:bg-green-700 text-white"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    onClick={() => handleRespondRequest(req.id, 'deny')}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 text-gray-800 dark:text-gray-200"
+                  >
+                    Deny
+                  </button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         {/* Screen Time & Limits */}
         <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
@@ -845,6 +1146,176 @@ export default function Home() {
           )}
         </section>
 
+        {/* Curated Playlists */}
+        <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
+          <h2 className="text-xl font-semibold mb-1">Curated Playlists</h2>
+          <p className="text-xs text-gray-500 mb-4">
+            Group approved videos into folders like &ldquo;Bedtime Stories&rdquo;, &ldquo;Science&rdquo;, or &ldquo;Homework&rdquo;.
+          </p>
+          <form onSubmit={handleCreatePlaylist} className="flex gap-3 mb-4">
+            <input
+              type="text"
+              value={newPlaylistName}
+              onChange={(e) => setNewPlaylistName(e.target.value)}
+              placeholder="e.g. Bedtime Stories"
+              className="flex-1 px-4 py-2 border rounded-lg dark:bg-gray-900 dark:border-gray-700"
+            />
+            <button
+              type="submit"
+              disabled={!newPlaylistName.trim()}
+              className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium rounded-lg text-sm"
+            >
+              Create Playlist
+            </button>
+          </form>
+          {playlists.length === 0 ? (
+            <p className="text-sm text-gray-500">No playlists yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {playlists.map((pl) => (
+                <div key={pl.id} className="p-4 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-100 dark:border-gray-700">
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="font-semibold text-sm">{pl.name} <span className="text-xs font-normal text-gray-500">({pl.videoIds.length} videos)</span></p>
+                    <button
+                      onClick={() => handleDeletePlaylist(pl.id)}
+                      className="text-xs text-red-500 hover:text-red-700 font-medium"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                  {allowedVideos.length > 0 && (
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          handleAddVideoToPlaylist(pl.id, e.target.value);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="w-full text-xs px-3 py-1.5 rounded border bg-white dark:bg-gray-800 dark:border-gray-700"
+                    >
+                      <option value="">+ Add an individually allowed video...</option>
+                      {allowedVideos.map((v) => (
+                        <option key={v.videoId} value={v.videoId}>{v.title}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Learning Diversity & AI Parent Assistant */}
+        <section className="grid md:grid-cols-2 gap-6">
+          <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold">Learning Diversity Score</h2>
+              {insights && (
+                <span className="text-xl font-bold text-blue-600 dark:text-blue-400">
+                  {insights.approvedDiversity.score}/100
+                </span>
+              )}
+            </div>
+            {loadingInsights ? (
+              <p className="text-sm text-gray-500">Calculating insights...</p>
+            ) : !insights ? (
+              <p className="text-sm text-gray-500">Insights will appear once your backend is updated.</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex justify-between text-xs text-gray-500">
+                  <span>Educational share: {Math.round(insights.approvedDiversity.educationalRatio * 100)}%</span>
+                  <span>
+                    {insights.flaggedForReviewCount > 0 ? (
+                      <span className="text-yellow-600 dark:text-yellow-400 font-semibold">
+                        {insights.flaggedForReviewCount} flagged for review
+                      </span>
+                    ) : (
+                      <span className="text-green-600 dark:text-green-400 font-medium">0 flagged</span>
+                    )}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {Object.entries(insights.approvedDiversity.distribution)
+                    .filter(([, count]) => count > 0)
+                    .map(([cat, count]) => {
+                      const pct = insights.approvedDiversity.totalVideos > 0
+                        ? Math.round((count / insights.approvedDiversity.totalVideos) * 100)
+                        : 0;
+                      return (
+                        <div key={cat}>
+                          <div className="flex justify-between text-xs mb-1 capitalize">
+                            <span>{cat.replace(/_/g, ' ')}</span>
+                            <span className="text-gray-500">{count} ({pct}%)</span>
+                          </div>
+                          <div className="h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                            <div className="h-full bg-blue-500 rounded-full" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+                <p className="text-xs text-gray-500 pt-1">{insights.approvedDiversity.recommendation}</p>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col">
+            <h2 className="text-lg font-semibold mb-1">AI Parent Assistant</h2>
+            <p className="text-xs text-gray-500 mb-3">Ask read-only questions about {selectedChild.name}&apos;s activity, safety flags, and balance.</p>
+            <div className="flex flex-wrap gap-1.5 mb-3">
+              {[
+                'Any flagged videos to review?',
+                'Which channels were watched most?',
+                'How is the learning balance?',
+                'How much screen time?',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleAskAssistant(preset)}
+                  className="text-[11px] px-2.5 py-1 rounded-full bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleAskAssistant();
+              }}
+              className="flex gap-2 mb-3"
+            >
+              <input
+                type="text"
+                value={assistantQuestion}
+                onChange={(e) => setAssistantQuestion(e.target.value)}
+                placeholder="Ask a question..."
+                className="flex-1 px-3 py-2 text-sm border rounded-lg bg-gray-50 dark:bg-gray-900 dark:border-gray-700"
+              />
+              <button
+                type="submit"
+                disabled={assistantLoading || assistantQuestion.trim().length < 3}
+                className="px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg"
+              >
+                {assistantLoading ? '...' : 'Ask'}
+              </button>
+            </form>
+            {assistantError && <p className="text-xs text-red-500 mb-2">{assistantError}</p>}
+            {assistantReply && (
+              <div className="p-3 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-100 dark:border-gray-700 text-sm">
+                <p className="leading-relaxed">{assistantReply.answer}</p>
+                {assistantReply.citations?.length > 0 && (
+                  <p className="text-[11px] text-gray-500 mt-2">
+                    Sources: {assistantReply.citations.map((c) => `${c.type}:${c.id}`).join(', ')}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* Watch History */}
         <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
           <h2 className="text-xl font-semibold mb-4">Watch History</h2>
@@ -907,9 +1378,32 @@ export default function Home() {
                         <p className={`font-medium text-sm line-clamp-2 ${video.isHidden ? 'text-red-900 dark:text-red-300' : ''}`}>
                           {video.title}
                         </p>
-                        {video.isHidden && (
-                          <span className="text-xs font-bold text-red-600 bg-red-100 dark:bg-red-900/40 px-2 py-0.5 rounded mt-2 inline-block">HIDDEN</span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          {video.isHidden && (
+                            <span className="text-xs font-bold text-red-600 bg-red-100 dark:bg-red-900/40 px-2 py-0.5 rounded">
+                              HIDDEN
+                            </span>
+                          )}
+                          {video.moderation?.status && video.moderation.status !== 'safe_candidate' && (
+                            <span
+                              className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                                video.moderation.status === 'high_risk'
+                                  ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                                  : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300'
+                              }`}
+                            >
+                              {video.moderation.status === 'high_risk' ? 'High Risk' : 'Needs Review'}
+                            </span>
+                          )}
+                        </div>
+                        {video.moderation?.status &&
+                          video.moderation.status !== 'safe_candidate' &&
+                          video.moderation.reasons &&
+                          video.moderation.reasons.length > 0 && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-1">
+                              {video.moderation.reasons[0]}
+                            </p>
+                          )}
                       </div>
                       <button
                         onClick={() => toggleVideoVisibility(video.id, video.isHidden)}

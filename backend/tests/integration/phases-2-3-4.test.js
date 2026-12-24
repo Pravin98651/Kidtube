@@ -224,4 +224,75 @@ describe('Features 5–13: Usage, Cursors, Sync Jobs, Moderation, Deletion, Obse
     assert.equal(mockDb._store.has(`users/${PARENT}/children/${CHILD_ID}`), false);
     assert.equal(mockDb._store.has(`users/${PARENT}/settings/global`), false);
   });
+
+  it('supports Pause Device, +15 Bonus Min, Watch Requests, Playlists, Single-Device Revoke & Themes', async () => {
+    // 1. Pause / Resume ("Dinner Time!")
+    assert.equal((await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/pause`, { token: childToken, body: { paused: true } })).status, 403);
+    assert.equal((await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/pause`, { token: FB_PARENT, body: { paused: true } })).status, 200);
+    const pausedStatus = await httpRequest(server, 'GET', `/api/usage?childId=${CHILD_ID}`, { token: childToken });
+    assert.equal(pausedStatus.status, 200);
+    assert.equal(pausedStatus.body.locked, true);
+    assert.equal(pausedStatus.body.reason, 'paused');
+    assert.equal((await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/pause`, { token: FB_PARENT, body: { paused: false } })).status, 200);
+
+    // 2. +15 Bonus Minutes & Watch Request Flow
+    const bonus = await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/bonus`, { token: FB_PARENT, body: { minutes: 15, tzOffsetMins: 0 } });
+    assert.equal(bonus.status, 200);
+    assert.equal(bonus.body.bonusMins, 15);
+
+    const reqMore = await httpRequest(server, 'POST', '/api/usage/request-more', { token: childToken, body: { childId: CHILD_ID, minutes: 15 } });
+    assert.equal(reqMore.status, 201);
+    const reqList = await httpRequest(server, 'GET', `/api/usage/requests?childId=${CHILD_ID}`, { token: FB_PARENT });
+    assert.equal(reqList.status, 200);
+    assert.equal(reqList.body.length, 1);
+
+    const approve = await httpRequest(server, 'POST', `/api/usage/requests/${reqMore.body.id}/respond`, {
+      token: FB_PARENT,
+      body: { childId: CHILD_ID, action: 'approve', tzOffsetMins: 0 },
+    });
+    assert.equal(approve.status, 200);
+    assert.equal(approve.body.bonusAdded, 15);
+
+    // 3. Curated Playlists
+    const pl = await httpRequest(server, 'POST', '/api/playlists', { token: FB_PARENT, body: { childId: CHILD_ID, name: 'Bedtime Stories' } });
+    assert.equal(pl.status, 201);
+    assert.equal((await httpRequest(server, 'POST', `/api/playlists/${pl.body.id}/videos`, { token: FB_PARENT, body: { childId: CHILD_ID, videoId: 'vid1' } })).status, 200);
+    const pls = await httpRequest(server, 'GET', `/api/playlists?childId=${CHILD_ID}`, { token: childToken });
+    assert.equal(pls.status, 200);
+    assert.equal(pls.body[0].videoIds.includes('vid1'), true);
+    assert.equal((await httpRequest(server, 'DELETE', `/api/playlists/${pl.body.id}?childId=${CHILD_ID}`, { token: FB_PARENT })).status, 200);
+
+    // 4. Kid-friendly Avatar & Color Theme customization
+    const theme = await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/profile`, {
+      token: childToken,
+      body: { avatar: '🚀', accentColor: '#3B82F6' },
+    });
+    assert.equal(theme.status, 200);
+    assert.equal(theme.body.updated.avatar, '🚀');
+    assert.equal(theme.body.updated.accentColor, '#3B82F6');
+    assert.equal((await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/profile`, {
+      token: childToken,
+      body: { accentColor: 'not-hex' },
+    })).status, 400);
+
+    // 5. Device List & Single-Device Remote Revoke (leaves other devices working!)
+    const { hashPassword } = require('../../src/utils/password');
+    mockDb._store.set(`accounts/${PARENT}`, {
+      email: PARENT,
+      passwordHash: await hashPassword('pw-device-test'),
+      tokenVersion: 0,
+    });
+    const d1 = await httpRequest(server, 'POST', '/api/login', { body: { email: PARENT, password: 'pw-device-test', deviceName: 'Living Room iPad' } });
+    const d2 = await httpRequest(server, 'POST', '/api/login', { body: { email: PARENT, password: 'pw-device-test', deviceName: 'Kids Phone' } });
+    assert.equal(d1.status, 200);
+    assert.equal(d2.status, 200);
+
+    const listDevs = await httpRequest(server, 'GET', '/api/devices', { token: FB_PARENT });
+    assert.equal(listDevs.status, 200);
+    assert.equal(listDevs.body.length, 2);
+
+    assert.equal((await httpRequest(server, 'POST', `/api/devices/${d1.body.deviceId}/revoke`, { token: FB_PARENT })).status, 200);
+    assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: d1.body.token })).status, 401);
+    assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: d2.body.token })).status, 200);
+  });
 });

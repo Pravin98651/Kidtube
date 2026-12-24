@@ -26,12 +26,13 @@ const {
  * Issues a signed child-device JWT.
  * Always sets role: 'child' (never 'parent').
  */
-function issueChildToken({ email, childId = null, tokenVersion = 0 }) {
+function issueChildToken({ email, childId = null, tokenVersion = 0, deviceId = null }) {
   const payload = {
     uid: email,
     email,
     role: 'child',
     childId: childId || null,
+    deviceId: deviceId || null,
     tokenVersion,
     jti: crypto.randomUUID(),
   };
@@ -92,9 +93,10 @@ router.post(
     // Keep min: 1 on login so existing legacy passwords continue working; enforce max: 128 before scrypt
     password: strictString({ required: true, min: 1, max: 128, trim: false }),
     childId: strictId({ required: false, allowEmpty: true }),
+    deviceName: strictString({ required: false, min: 1, max: 60 }),
   }),
   async (req, res) => {
-    const { email: normalizedEmail, password, childId } = req.body;
+    const { email: normalizedEmail, password, childId, deviceName } = req.body;
 
   try {
     const userRef = db.collection('accounts').doc(normalizedEmail);
@@ -181,16 +183,37 @@ router.post(
       verifiedChildId = requestedChildId;
     }
 
+    let deviceId = null;
+    if (deviceName) {
+      deviceId = crypto.randomUUID();
+      const nowIso = new Date().toISOString();
+      await db
+        .collection('accounts')
+        .doc(normalizedEmail)
+        .collection('devices')
+        .doc(deviceId)
+        .set({
+          deviceId,
+          deviceName,
+          childId: verifiedChildId,
+          revoked: false,
+          createdAt: nowIso,
+          lastSeenAt: nowIso,
+        });
+    }
+
     clearLoginFailures(req);
     const token = issueChildToken({
       email: normalizedEmail,
       childId: verifiedChildId,
       tokenVersion,
+      deviceId,
     });
     return res.status(200).json({
       token,
       userId: normalizedEmail,
       ...(verifiedChildId ? { childId: verifiedChildId } : {}),
+      ...(deviceId ? { deviceId } : {}),
     });
   } catch (err) {
     if (err && err.code === 'SCRYPT_OVERLOADED') {

@@ -104,12 +104,33 @@ const authenticate = async (req, res, next) => {
         ? decoded.childId.trim()
         : null;
 
+    const deviceId =
+      !isLegacy && typeof decoded.deviceId === 'string' && decoded.deviceId.trim()
+        ? decoded.deviceId.trim()
+        : null;
+
+    // Single-device remote revocation check (only affects that specific device)
+    if (deviceId) {
+      const deviceRef = db
+        .collection('accounts')
+        .doc(email)
+        .collection('devices')
+        .doc(deviceId);
+      const deviceDoc = await deviceRef.get();
+      if (!deviceDoc.exists || deviceDoc.data()?.revoked === true) {
+        return res.status(401).json({ error: 'Unauthorized: Device has been revoked' });
+      }
+      // Best-effort lastSeenAt update (non-blocking)
+      deviceRef.set({ lastSeenAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+    }
+
     req.user = {
       uid: email,
       email,
       role: 'child', // Principle of least privilege: custom JWTs NEVER receive parent permissions
       authSource: 'jwt',
       childId: boundChildId,
+      deviceId,
       tokenVersion: isLegacy ? 0 : currentVersion,
       isLegacy,
     };

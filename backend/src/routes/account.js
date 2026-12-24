@@ -28,7 +28,7 @@ router.delete('/', authenticate, requireParent, async (req, res) => {
 
     for (const childDoc of childrenSnap.docs) {
       const childRef = childDoc.ref;
-      for (const subName of ['subscriptions', 'history', 'hiddenVideos', 'usage']) {
+      for (const subName of ['subscriptions', 'allowedVideos', 'playlists', 'history', 'hiddenVideos', 'usage', 'watchRequests']) {
         deletedSubDocs += await deleteSubcollection(childRef, subName);
       }
       await childRef.delete();
@@ -37,6 +37,7 @@ router.delete('/', authenticate, requireParent, async (req, res) => {
     }
 
     await deleteSubcollection(userRef, 'settings');
+    await deleteSubcollection(db.collection('accounts').doc(uid), 'devices');
     await db.collection('accounts').doc(uid).delete();
 
     return res.status(200).json({

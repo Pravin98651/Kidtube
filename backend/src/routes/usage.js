@@ -1,13 +1,15 @@
 const router = require('express').Router();
 const { db } = require('../firebase');
 const authenticate = require('../middleware/authenticate');
-const { requireParentOrChild, requireChildAccess } = require('../middleware/authorize');
+const { requireParent, requireParentOrChild, requireChildAccess } = require('../middleware/authorize');
 const {
   validateBody,
   validateQuery,
+  validateParams,
   strictId,
   strictInt,
   strictString,
+  strictEnum,
 } = require('../middleware/validate');
 
 const MAX_HEARTBEAT_DELTA_SECONDS = 300; // Cap single heartbeat credit to 5 minutes
@@ -22,19 +24,24 @@ function getLocalDateAndTime(timezoneOffsetMins = 0, now = new Date()) {
   return { dateKey: `${yyyy}-${mm}-${dd}`, timeHHMM: `${hh}:${min}` };
 }
 
-function evaluateLockStatus(childData = {}, totalWatchSeconds = 0, timeHHMM = '00:00') {
+function evaluateLockStatus(childData = {}, totalWatchSeconds = 0, timeHHMM = '00:00', bonusMins = 0) {
+  const paused = Boolean(childData.paused);
   const dailyLimitMins = typeof childData.dailyLimitMins === 'number' ? childData.dailyLimitMins : 0;
+  const effectiveLimitMins = dailyLimitMins > 0 ? dailyLimitMins + Math.max(0, bonusMins) : 0;
   const bedtime = typeof childData.bedtime === 'string' ? childData.bedtime : '';
 
-  const limitReached = dailyLimitMins > 0 && totalWatchSeconds >= dailyLimitMins * 60;
+  const limitReached = effectiveLimitMins > 0 && totalWatchSeconds >= effectiveLimitMins * 60;
   const pastBedtime = bedtime.length === 5 && timeHHMM >= bedtime;
 
   return {
-    locked: limitReached || pastBedtime,
-    reason: limitReached ? 'daily_limit' : pastBedtime ? 'bedtime' : null,
+    paused,
+    locked: paused || limitReached || pastBedtime,
+    reason: paused ? 'paused' : limitReached ? 'daily_limit' : pastBedtime ? 'bedtime' : null,
     dailyLimitMins,
+    bonusMins: Math.max(0, bonusMins),
+    effectiveLimitMins,
     remainingSeconds:
-      dailyLimitMins > 0 ? Math.max(0, dailyLimitMins * 60 - totalWatchSeconds) : null,
+      effectiveLimitMins > 0 ? Math.max(0, effectiveLimitMins * 60 - totalWatchSeconds) : null,
     bedtime: bedtime || null,
   };
 }
@@ -58,7 +65,8 @@ router.get(
       const usageDoc = await req.childRef.collection('usage').doc(dateKey).get();
       const usageData = usageDoc.exists ? usageDoc.data() : {};
       const totalWatchSeconds = typeof usageData.totalWatchSeconds === 'number' ? usageData.totalWatchSeconds : 0;
-      const lock = evaluateLockStatus(req.childDoc.data(), totalWatchSeconds, timeHHMM);
+      const bonusMins = typeof usageData.bonusMins === 'number' ? usageData.bonusMins : 0;
+      const lock = evaluateLockStatus(req.childDoc.data(), totalWatchSeconds, timeHHMM, bonusMins);
 
       return res.status(200).json({
         date: dateKey,
@@ -94,7 +102,8 @@ router.post(
       const usageDoc = await usageRef.get();
       const usageData = usageDoc.exists ? usageDoc.data() : {};
       const totalWatchSeconds = typeof usageData.totalWatchSeconds === 'number' ? usageData.totalWatchSeconds : 0;
-      const lock = evaluateLockStatus(req.childDoc.data(), totalWatchSeconds, timeHHMM);
+      const bonusMins = typeof usageData.bonusMins === 'number' ? usageData.bonusMins : 0;
+      const lock = evaluateLockStatus(req.childDoc.data(), totalWatchSeconds, timeHHMM, bonusMins);
 
       if (lock.locked) {
         return res.status(403).json({
@@ -109,6 +118,7 @@ router.post(
         {
           date: dateKey,
           totalWatchSeconds,
+          bonusMins,
           lastSessionStartedAt: nowIso,
           lastHeartbeatAt: nowIso,
         },
@@ -147,10 +157,13 @@ router.post(
 
     try {
       const usageRef = req.childRef.collection('usage').doc(dateKey);
-      const totalWatchSeconds = await db.runTransaction(async (tx) => {
+      const { totalWatchSeconds, bonusMins } = await db.runTransaction(async (tx) => {
         const fresh = await tx.get(usageRef);
         const current = fresh.exists && typeof fresh.data().totalWatchSeconds === 'number'
           ? fresh.data().totalWatchSeconds
+          : 0;
+        const currentBonus = fresh.exists && typeof fresh.data().bonusMins === 'number'
+          ? fresh.data().bonusMins
           : 0;
         const next = current + elapsedSeconds;
         tx.set(
@@ -158,14 +171,15 @@ router.post(
           {
             date: dateKey,
             totalWatchSeconds: next,
+            bonusMins: currentBonus,
             lastHeartbeatAt: nowIso,
           },
           { merge: true }
         );
-        return next;
+        return { totalWatchSeconds: next, bonusMins: currentBonus };
       });
 
-      const lock = evaluateLockStatus(req.childDoc.data(), totalWatchSeconds, timeHHMM);
+      const lock = evaluateLockStatus(req.childDoc.data(), totalWatchSeconds, timeHHMM, bonusMins);
       return res.status(200).json({
         date: dateKey,
         totalWatchSeconds,
@@ -179,4 +193,126 @@ router.post(
   }
 );
 
+// POST /api/usage/request-more — CHILD or PARENT: request bonus watch minutes
+router.post(
+  '/request-more',
+  authenticate,
+  requireParentOrChild,
+  validateBody({
+    childId: strictId({ required: true }),
+    minutes: strictInt({ required: false, min: 5, max: 60 }),
+    note: strictString({ required: false, min: 0, max: 120 }),
+  }),
+  requireChildAccess('body'),
+  async (req, res) => {
+    const minutes = req.body.minutes ?? 15;
+    const note = req.body.note || '';
+    try {
+      const requestRef = req.childRef.collection('watchRequests').doc();
+      const entry = {
+        id: requestRef.id,
+        childId: req.targetChildId,
+        minutes,
+        note,
+        status: 'pending',
+        requestedAt: new Date().toISOString(),
+      };
+      await requestRef.set(entry);
+      return res.status(201).json(entry);
+    } catch (err) {
+      console.error('[usage] request-more error:', err.message);
+      return res.status(500).json({ error: 'Failed to submit watch request.' });
+    }
+  }
+);
+
+// GET /api/usage/requests?childId=xxx — PARENT ONLY: list pending watch requests
+router.get(
+  '/requests',
+  authenticate,
+  requireParent,
+  validateQuery({ childId: strictId({ required: true }) }),
+  requireChildAccess('query'),
+  async (req, res) => {
+    try {
+      const snap = await req.childRef
+        .collection('watchRequests')
+        .where('status', '==', 'pending')
+        .get();
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0));
+      return res.status(200).json(list);
+    } catch (err) {
+      console.error('[usage] list requests error:', err.message);
+      return res.status(500).json({ error: 'Failed to fetch watch requests.' });
+    }
+  }
+);
+
+// POST /api/usage/requests/:requestId/respond — PARENT ONLY: approve (+bonus mins) or deny
+router.post(
+  '/requests/:requestId/respond',
+  authenticate,
+  requireParent,
+  validateParams({ requestId: strictId({ required: true }) }),
+  validateBody({
+    childId: strictId({ required: true }),
+    action: strictEnum(['approve', 'deny'], { required: true }),
+    tzOffsetMins: strictInt({ required: false, min: -840, max: 840 }),
+  }),
+  requireChildAccess('body'),
+  async (req, res) => {
+    const { requestId } = req.params;
+    const { action, tzOffsetMins = 0 } = req.body;
+    const { dateKey } = getLocalDateAndTime(tzOffsetMins);
+    const nowIso = new Date().toISOString();
+
+    try {
+      const reqRef = req.childRef.collection('watchRequests').doc(requestId);
+      const usageRef = req.childRef.collection('usage').doc(dateKey);
+
+      const result = await db.runTransaction(async (tx) => {
+        const reqDoc = await tx.get(reqRef);
+        if (!reqDoc.exists) return { notFound: true };
+        const reqData = reqDoc.data() || {};
+        if (reqData.status !== 'pending') return { alreadyHandled: true, status: reqData.status };
+
+        let bonusAdded = 0;
+        if (action === 'approve') {
+          bonusAdded = typeof reqData.minutes === 'number' ? reqData.minutes : 15;
+          const usageDoc = await tx.get(usageRef);
+          const currentBonus =
+            usageDoc.exists && typeof usageDoc.data().bonusMins === 'number'
+              ? usageDoc.data().bonusMins
+              : 0;
+          tx.set(
+            usageRef,
+            { date: dateKey, bonusMins: currentBonus + bonusAdded },
+            { merge: true }
+          );
+        }
+
+        tx.update(reqRef, {
+          status: action === 'approve' ? 'approved' : 'denied',
+          respondedAt: nowIso,
+        });
+        return { bonusAdded, status: action === 'approve' ? 'approved' : 'denied' };
+      });
+
+      if (result.notFound) {
+        return res.status(404).json({ error: 'Watch request not found.' });
+      }
+      if (result.alreadyHandled) {
+        return res.status(409).json({ error: `Request already ${result.status}.` });
+      }
+      return res.status(200).json({ success: true, ...result });
+    } catch (err) {
+      console.error('[usage] respond error:', err.message);
+      return res.status(500).json({ error: 'Failed to respond to watch request.' });
+    }
+  }
+);
+
 module.exports = router;
+module.exports.getLocalDateAndTime = getLocalDateAndTime;

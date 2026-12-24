@@ -70,6 +70,8 @@ app.use('/api/videos', require('./src/routes/videos'));
 app.use('/api/settings', require('./src/routes/settings'));
 app.use('/api/history', require('./src/routes/history'));
 app.use('/api/usage', require('./src/routes/usage'));
+app.use('/api/playlists', require('./src/routes/playlists'));
+app.use('/api/devices', require('./src/routes/devices'));
 app.use('/api/account', require('./src/routes/account'));
 app.use('/api/assistant', require('./src/routes/assistant'));
 app.use('/api/insights', require('./src/routes/insights'));

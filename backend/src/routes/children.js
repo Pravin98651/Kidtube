@@ -8,9 +8,28 @@ const {
   strictString,
   strictInt,
   strictId,
+  strictBoolean,
   strictTimeHHMM,
-  strictHttpUrl,
 } = require('../middleware/validate');
+const { getLocalDateAndTime } = require('./usage');
+
+const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
+
+function strictAvatar() {
+  return (raw, field) => {
+    if (raw === undefined || raw === null) return { value: undefined };
+    if (typeof raw !== 'string') return { error: `${field} must be a string.` };
+    const val = raw.trim();
+    if (val === '') return { value: '' };
+    if (val.length <= 16 && !/[:/]/.test(val)) return { value: val }; // Emoji avatar
+    if (val.length > 500) return { error: `${field} must be at most 500 characters.` };
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return { value: val };
+    } catch {}
+    return { error: `${field} must be an emoji or a valid http(s) URL.` };
+  };
+}
 
 // POST /api/children — PARENT ONLY: create a new child profile
 router.post(
@@ -19,10 +38,11 @@ router.post(
   requireParent,
   validateBody({
     name: strictString({ required: true, min: 1, max: 80 }),
-    avatar: strictHttpUrl({ required: false, max: 500 }),
+    avatar: strictAvatar(),
+    accentColor: strictString({ required: false, min: 7, max: 7, pattern: HEX_COLOR_REGEX, label: 'hex color' }),
   }),
   async (req, res) => {
-    const { name, avatar } = req.body;
+    const { name, avatar, accentColor } = req.body;
     try {
       const childRef = db
         .collection('users')
@@ -33,7 +53,9 @@ router.post(
       const childData = {
         id: childRef.id,
         name,
-        avatar: avatar || '',
+        avatar: avatar || '🦁',
+        accentColor: accentColor || '#FF0000',
+        paused: false,
         stars: 0,
         dailyLimitMins: 60,
         bedtime: '',
@@ -50,9 +72,7 @@ router.post(
   }
 );
 
-// GET /api/children — PARENT or CHILD:
-//   - Parent & unbound child tokens receive all child profiles under req.user.uid.
-//   - Bound child tokens receive ONLY their assigned child profile.
+// GET /api/children — PARENT or CHILD
 router.get('/', authenticate, requireParentOrChild, async (req, res) => {
   try {
     if (req.user.role === 'child' && req.user.childId) {
@@ -79,6 +99,88 @@ router.get('/', authenticate, requireParentOrChild, async (req, res) => {
     return res.status(500).json({ error: 'Failed to fetch child profiles.' });
   }
 });
+
+// POST /api/children/:childId/profile — PARENT or CHILD: customize kid-friendly avatar & color theme
+router.post(
+  '/:childId/profile',
+  authenticate,
+  requireParentOrChild,
+  validateParams({ childId: strictId({ required: true }) }),
+  validateBody(
+    {
+      avatar: strictAvatar(),
+      accentColor: strictString({ required: false, min: 7, max: 7, pattern: HEX_COLOR_REGEX, label: 'hex color' }),
+    },
+    { requireAtLeastOne: true }
+  ),
+  requireChildAccess('params'),
+  async (req, res) => {
+    const update = {};
+    if (req.body.avatar !== undefined) update.avatar = req.body.avatar;
+    if (req.body.accentColor !== undefined) update.accentColor = req.body.accentColor;
+
+    try {
+      await req.childRef.set(update, { merge: true });
+      return res.status(200).json({ success: true, updated: update });
+    } catch (err) {
+      console.error('[children] profile customization error:', err.message);
+      return res.status(500).json({ error: 'Failed to update profile appearance.' });
+    }
+  }
+);
+
+// POST /api/children/:childId/pause — PARENT ONLY: one-tap Pause / Resume ("Dinner Time!")
+router.post(
+  '/:childId/pause',
+  authenticate,
+  requireParent,
+  validateParams({ childId: strictId({ required: true }) }),
+  validateBody({ paused: strictBoolean({ required: true }) }),
+  requireChildAccess('params'),
+  async (req, res) => {
+    const { paused } = req.body;
+    try {
+      await req.childRef.set({ paused }, { merge: true });
+      return res.status(200).json({ success: true, paused });
+    } catch (err) {
+      console.error('[children] pause error:', err.message);
+      return res.status(500).json({ error: 'Failed to update pause state.' });
+    }
+  }
+);
+
+// POST /api/children/:childId/bonus — PARENT ONLY: grant +15 (or 1–120) bonus minutes today
+router.post(
+  '/:childId/bonus',
+  authenticate,
+  requireParent,
+  validateParams({ childId: strictId({ required: true }) }),
+  validateBody({
+    minutes: strictInt({ required: false, min: 1, max: 120 }),
+    tzOffsetMins: strictInt({ required: false, min: -840, max: 840 }),
+  }),
+  requireChildAccess('params'),
+  async (req, res) => {
+    const minutes = req.body.minutes ?? 15;
+    const tzOffsetMins = req.body.tzOffsetMins ?? 0;
+    const { dateKey } = getLocalDateAndTime(tzOffsetMins);
+    const usageRef = req.childRef.collection('usage').doc(dateKey);
+
+    try {
+      const nextBonus = await db.runTransaction(async (tx) => {
+        const doc = await tx.get(usageRef);
+        const current = doc.exists && typeof doc.data().bonusMins === 'number' ? doc.data().bonusMins : 0;
+        const updated = current + minutes;
+        tx.set(usageRef, { date: dateKey, bonusMins: updated }, { merge: true });
+        return updated;
+      });
+      return res.status(200).json({ success: true, date: dateKey, minutesAdded: minutes, bonusMins: nextBonus });
+    } catch (err) {
+      console.error('[children] bonus error:', err.message);
+      return res.status(500).json({ error: 'Failed to grant bonus minutes.' });
+    }
+  }
+);
 
 // POST /api/children/:childId/settings — PARENT ONLY: update screen time rules
 router.post(
@@ -109,7 +211,7 @@ router.post(
   }
 );
 
-// DELETE /api/children/:childId — PARENT ONLY: remove a child profile and its subscriptions
+// DELETE /api/children/:childId — PARENT ONLY: remove child profile & subcollections
 router.delete(
   '/:childId',
   authenticate,
@@ -119,11 +221,11 @@ router.delete(
   async (req, res) => {
     try {
       const childRef = req.childRef;
-      const subsSnapshot = await childRef.collection('subscriptions').get();
       const batch = db.batch();
-      subsSnapshot.docs.forEach((doc) => {
-        batch.delete(doc.ref);
-      });
+      for (const sub of ['subscriptions', 'allowedVideos', 'playlists', 'history', 'hiddenVideos', 'usage', 'watchRequests']) {
+        const snap = await childRef.collection(sub).get();
+        snap.docs.forEach((doc) => batch.delete(doc.ref));
+      }
       batch.delete(childRef);
       await batch.commit();
 

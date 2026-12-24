@@ -88,6 +88,62 @@ export function useApi() {
         body: JSON.stringify({ childId, starsToAdd }),
       }),
 
+    /** Fetch server-authoritative daily screen-time usage & lock status. */
+    getUsage: (childId: string, tzOffsetMins = new Date().getTimezoneOffset()) =>
+      request<{
+        date: string;
+        totalWatchSeconds: number;
+        totalWatchMins: number;
+        locked: boolean;
+        reason: string | null;
+      }>(`/api/usage?childId=${childId}&tzOffsetMins=${tzOffsetMins}`),
+
+    /** Request permission from the backend to start a viewing session. */
+    startSession: (childId: string, tzOffsetMins = new Date().getTimezoneOffset()) =>
+      request<{ allowed: boolean; locked: boolean; totalWatchSeconds: number }>(
+        '/api/usage/session/start',
+        {
+          method: 'POST',
+          body: JSON.stringify({ childId, tzOffsetMins }),
+        }
+      ),
+
+    /** Send a watch-time heartbeat to the backend (atomic, server-capped). */
+    sendHeartbeat: (
+      childId: string,
+      elapsedSeconds: number,
+      tzOffsetMins = new Date().getTimezoneOffset()
+    ) =>
+      request<{
+        totalWatchSeconds: number;
+        totalWatchMins: number;
+        locked: boolean;
+        reason: string | null;
+      }>('/api/usage/session/heartbeat', {
+        method: 'POST',
+        body: JSON.stringify({ childId, elapsedSeconds, tzOffsetMins }),
+      }),
+
+    /** Fetch curated playlists for a child. */
+    getPlaylists: (childId: string) =>
+      request<Array<{ id: string; name: string; description?: string; videoIds: string[] }>>(
+        `/api/playlists?childId=${childId}`
+      ),
+
+    /** Submit a child request for more screen time (+15 min). */
+    requestMoreTime: (childId: string, minutes = 15, note = '') =>
+      request('/api/usage/request-more', {
+        method: 'POST',
+        body: JSON.stringify({ childId, minutes, ...(note ? { note } : {}) }),
+      }),
+
+    /** Customize a child's kid-friendly avatar and accent color theme. */
+    updateProfile: (childId: string, data: { avatar?: string; accentColor?: string }) =>
+      request(`/api/children/${childId}/profile`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+
     /** Authenticate the parent device (login). */
     login: (email: string, password: string) =>
       request<{ token: string; userId: string }>('/api/login', {

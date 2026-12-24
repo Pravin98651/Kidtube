@@ -19,6 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import SafeVideoPlayer from './components/SafeVideoPlayer';
 import MathTollbooth from './components/MathTollbooth';
+import ProfileSelector from './components/ProfileSelector';
 import {
   formatDuration,
   formatRelativeTime,
@@ -142,6 +143,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [deviceName, setDeviceName] = useState('');
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
@@ -199,6 +201,11 @@ export default function App() {
   const [overrideUnlocked, setOverrideUnlocked] = useState(false);
   const [showOverrideInput, setShowOverrideInput] = useState(false);
   const [overridePassword, setOverridePassword] = useState('');
+  const [serverLocked, setServerLocked] = useState(false);
+  const [lockReason, setLockReason] = useState<string | null>(null);
+  const [watchRequestSent, setWatchRequestSent] = useState(false);
+  const [playlists, setPlaylists] = useState<Array<{ id: string; name: string; videoIds: string[] }>>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
 
   const baseUrl = process.env.EXPO_PUBLIC_BACKEND_URL || 'https://kidtube-almy.onrender.com';
   const api = useApi();
@@ -206,11 +213,13 @@ export default function App() {
   // INITIAL LOAD
   useEffect(() => {
     const checkTokenAndTheme = async () => {
-      const [storedToken, storedTheme] = await Promise.all([
+      const [storedToken, storedEmail, storedTheme] = await Promise.all([
         AsyncStorage.getItem('kidtube_token'),
+        AsyncStorage.getItem('kidtube_email'),
         AsyncStorage.getItem('kidtube_theme'),
       ]);
       if (storedToken) setToken(storedToken);
+      if (storedEmail) setEmail(storedEmail);
       if (storedTheme === 'dark') setDarkMode(true);
     };
     checkTokenAndTheme();
@@ -297,6 +306,18 @@ export default function App() {
     const today = new Date().toISOString().split('T')[0];
     AsyncStorage.getItem(`timeSpent_${selectedChild.id}_${today}`).then((val) => {
       setTimeSpentToday(val ? parseInt(val, 10) : 0);
+    });
+    // Sync with server-authoritative usage (if available)
+    setServerLocked(false);
+    api.getUsage(selectedChild.id).then((usage) => {
+      if (usage && typeof usage.totalWatchMins === 'number') {
+        setTimeSpentToday((prev) => Math.max(prev, usage.totalWatchMins));
+        setServerLocked(Boolean(usage.locked));
+        setLockReason(usage.reason || null);
+      }
+    });
+    api.getPlaylists(selectedChild.id).then((pls) => {
+      if (pls) setPlaylists(pls);
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, selectedChild?.id]);
@@ -392,8 +413,10 @@ export default function App() {
       // Skip background sync while user is actively paginating older videos
       if (loadingMoreRef.current) return;
       try {
-        const [settings, pageRes] = await Promise.all([
+        const [settings, usage, pls, pageRes] = await Promise.all([
           api.getSettings(),
+          api.getUsage(selectedChild.id),
+          api.getPlaylists(selectedChild.id),
           api.getVideosPage(selectedChild.id, 0, Math.max(PAGE_SIZE, nextOffsetRef.current || PAGE_SIZE)),
         ]);
         if (cancelled) return;
@@ -401,6 +424,16 @@ export default function App() {
           if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
           if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
         }
+        if (usage) {
+          setServerLocked(Boolean(usage.locked));
+          setLockReason(usage.reason || null);
+          if (typeof usage.totalWatchMins === 'number') {
+            setTimeSpentToday(usage.totalWatchMins);
+            timeSpentTodayRef.current = usage.totalWatchMins;
+          }
+          if (!usage.locked) setWatchRequestSent(false);
+        }
+        if (pls) setPlaylists(pls);
         if (pageRes) {
           const freshVideos: Video[] = Array.isArray(pageRes)
             ? pageRes
@@ -469,25 +502,42 @@ export default function App() {
       setTimeSpentToday(next);
       const today = new Date().toISOString().split('T')[0];
       AsyncStorage.setItem(`timeSpent_${childId}_${today}`, String(next));
+      // Send server-authoritative 60s heartbeat; fallback gracefully if offline
+      api.sendHeartbeat(childId, 60).then((usage) => {
+        if (usage && typeof usage.totalWatchMins === 'number') {
+          setTimeSpentToday(usage.totalWatchMins);
+          timeSpentTodayRef.current = usage.totalWatchMins;
+          if (usage.locked) setServerLocked(true);
+        }
+      });
     }, 60000);
     return () => clearInterval(interval);
-  }, [selectedChild?.id]);
+  }, [selectedChild?.id, api]);
 
-  const isLocked = () => isChildLocked(selectedChild, timeSpentToday);
+  const isLocked = () => serverLocked || isChildLocked(selectedChild, timeSpentToday);
 
   const handleLogin = async () => {
     if (!email || !password) return;
     setIsLoggingIn(true);
     setLoginError('');
     try {
+      const normalizedEmail = email.trim().toLowerCase();
       const res = await fetch(`${baseUrl}/api/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email: normalizedEmail,
+          password,
+          ...(deviceName.trim() ? { deviceName: deviceName.trim() } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      await AsyncStorage.setItem('kidtube_token', data.token);
+      await Promise.all([
+        AsyncStorage.setItem('kidtube_token', data.token),
+        AsyncStorage.setItem('kidtube_email', normalizedEmail),
+      ]);
+      setEmail(normalizedEmail);
       setToken(data.token);
     } catch (err: any) {
       setLoginError(err.message);
@@ -529,13 +579,21 @@ export default function App() {
 
   const handleVideoSelect = useCallback(
     (video: Video) => {
+      if (selectedChild) {
+        api.startSession(selectedChild.id).then((session) => {
+          if (session && session.locked) {
+            setServerLocked(true);
+            setActiveVideo(null);
+          }
+        });
+      }
       setPlayingShortId(null);
       setCurrentTab('Home');
       setActiveVideo(video);
       logHistory(video);
       trackWatchForTollbooth();
     },
-    [logHistory, trackWatchForTollbooth]
+    [selectedChild, api, logHistory, trackWatchForTollbooth]
   );
 
   const handleTollboothSuccess = async () => {
@@ -596,6 +654,13 @@ export default function App() {
 
   const filteredHomeVideos = useMemo(() => {
     let list = selectedCategory === 'All' ? regularVideos : regularVideos.filter((v) => v.channelTitle === selectedCategory);
+    if (selectedPlaylistId) {
+      const pl = playlists.find((p) => p.id === selectedPlaylistId);
+      if (pl) {
+        const idSet = new Set(pl.videoIds);
+        list = videos.filter((v) => idSet.has(v.videoId));
+      }
+    }
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
       list = list.filter(
@@ -603,7 +668,7 @@ export default function App() {
       );
     }
     return list;
-  }, [regularVideos, selectedCategory, searchQuery]);
+  }, [regularVideos, videos, selectedCategory, selectedPlaylistId, playlists, searchQuery]);
 
   const filteredSubsVideos = useMemo(() => {
     const pool = disableShorts ? regularVideos : videos;
@@ -818,9 +883,13 @@ export default function App() {
   );
 
   const handleLogout = async () => {
-    await AsyncStorage.removeItem('kidtube_token');
+    await Promise.all([
+      AsyncStorage.removeItem('kidtube_token'),
+      AsyncStorage.removeItem('kidtube_email'),
+    ]);
     setToken(null);
     setSelectedChild(null);
+    setServerLocked(false);
   };
 
   if (!token) {
@@ -849,6 +918,12 @@ export default function App() {
             onChangeText={setPassword}
             secureTextEntry
           />
+          <TextInput
+            style={styles.input}
+            placeholder="Device Name (optional, e.g. iPad)"
+            value={deviceName}
+            onChangeText={setDeviceName}
+          />
           <TouchableOpacity style={styles.loginBtn} onPress={handleLogin} disabled={isLoggingIn}>
             <Text style={styles.loginBtnText}>{isLoggingIn ? 'Logging in...' : 'Link Device'}</Text>
           </TouchableOpacity>
@@ -857,48 +932,37 @@ export default function App() {
     );
   }
 
-  // PROFILE SELECTOR SCREEN
+  // ANIMATED PROFILE SELECTOR SCREEN (with Kid-Friendly Avatars & Color Themes)
   if (!selectedChild) {
     return (
-      <SafeAreaView style={styles.profileContainer}>
-        <View style={styles.profileHeader}>
-          <Text style={styles.profileTitle}>Who's Watching?</Text>
-          <TouchableOpacity onPress={handleLogout}>
-            <Text style={styles.logoutText}>Logout</Text>
-          </TouchableOpacity>
-        </View>
-        {children.length === 0 ? (
-          <Text style={styles.emptyTextLight}>No profiles found. Create one in the Parent Dashboard!</Text>
-        ) : (
-          <View style={styles.profilesGrid}>
-            {children.map((child) => (
-              <TouchableOpacity
-                key={child.id}
-                style={styles.profileCard}
-                onPress={() => setSelectedChild(child)}
-              >
-                <View style={styles.profileAvatar}>
-                  <Ionicons name="happy-outline" size={48} color="#FFFFFF" />
-                </View>
-                <Text style={styles.profileName}>{child.name}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-      </SafeAreaView>
+      <ProfileSelector
+        profiles={children}
+        onSelect={(child) => setSelectedChild(child)}
+        onCustomize={async (childId, update) => {
+          await api.updateProfile(childId, update);
+          setChildren((prev) => prev.map((c) => (c.id === childId ? { ...c, ...update } : c)));
+        }}
+        onLogout={handleLogout}
+      />
     );
   }
 
   const handleOverrideUnlock = async () => {
     if (!overridePassword) return;
     try {
+      const targetEmail = (email || (await AsyncStorage.getItem('kidtube_email')) || '').trim().toLowerCase();
+      if (!targetEmail) {
+        alert('Please log in again to verify parent password.');
+        return;
+      }
       const res = await fetch(`${baseUrl}/api/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password: overridePassword }),
+        body: JSON.stringify({ email: targetEmail, password: overridePassword }),
       });
       if (res.ok) {
         setOverrideUnlocked(true);
+        setServerLocked(false);
         setShowOverrideInput(false);
         setOverridePassword('');
       } else {
@@ -909,13 +973,46 @@ export default function App() {
     }
   };
 
-  // SLEEP MODE LOCK SCREEN
+  // SLEEP / PAUSED ("DINNER TIME!") LOCK SCREEN
   if (isLocked() && !overrideUnlocked) {
+    const isPausedByParent = lockReason === 'paused' || Boolean(selectedChild.paused);
     return (
       <View style={styles.sleepContainer}>
-        <Ionicons name="moon" size={72} color="#FBBF24" style={{ marginBottom: 20 }} />
-        <Text style={styles.sleepTitle}>Time to Rest!</Text>
-        <Text style={styles.sleepSubtitle}>You've reached your screen time limit or it's past bedtime.</Text>
+        <Ionicons
+          name={isPausedByParent ? 'restaurant' : 'moon'}
+          size={72}
+          color={isPausedByParent ? '#F97316' : '#FBBF24'}
+          style={{ marginBottom: 20 }}
+        />
+        <Text style={styles.sleepTitle}>
+          {isPausedByParent ? 'Dinner Time!' : 'Time to Rest!'}
+        </Text>
+        <Text style={styles.sleepSubtitle}>
+          {isPausedByParent
+            ? 'Your parent paused this device for a little break.'
+            : "You've reached your screen time limit or it's past bedtime."}
+        </Text>
+
+        {!isPausedByParent && !showOverrideInput && (
+          <TouchableOpacity
+            style={[
+              styles.switchProfileBtn,
+              {
+                backgroundColor: watchRequestSent ? '#10B981' : selectedChild.accentColor || '#3B82F6',
+                marginBottom: 14,
+              },
+            ]}
+            disabled={watchRequestSent}
+            onPress={async () => {
+              await api.requestMoreTime(selectedChild.id, 15, 'Finished limit, asking for +15 min');
+              setWatchRequestSent(true);
+            }}
+          >
+            <Text style={styles.switchProfileText}>
+              {watchRequestSent ? 'Request Sent! Waiting for Parent' : 'Ask Parent for +15 min'}
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {showOverrideInput ? (
           <View style={{ width: '80%', maxWidth: 340, marginTop: 20 }}>
@@ -1013,9 +1110,9 @@ export default function App() {
             <Ionicons name={searchOpen ? 'close' : 'search'} size={22} color={theme.text} />
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={() => setSelectedChild(null)} style={styles.avatarBtn}>
+          <TouchableOpacity onPress={() => setSelectedChild(null)} style={[styles.avatarBtn, { backgroundColor: selectedChild.accentColor || '#FF0000' }]}>
             <Text style={styles.avatarInitial}>
-              {(selectedChild.name || 'K').charAt(0).toUpperCase()}
+              {selectedChild.avatar || (selectedChild.name || 'K').charAt(0).toUpperCase()}
             </Text>
           </TouchableOpacity>
         </View>
@@ -1080,6 +1177,40 @@ export default function App() {
           contentContainerStyle={styles.categoriesContainer}
         />
       </View>
+
+      {/* Curated Playlists Strip */}
+      {playlists.length > 0 && !searchQuery.trim() && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8, gap: 8 }}
+          style={{ backgroundColor: theme.bg, borderBottomWidth: 1, borderBottomColor: theme.border }}
+        >
+          {playlists.map((pl) => {
+            const active = selectedPlaylistId === pl.id;
+            return (
+              <TouchableOpacity
+                key={pl.id}
+                onPress={() => setSelectedPlaylistId(active ? null : pl.id)}
+                style={[
+                  styles.categoryPill,
+                  {
+                    backgroundColor: active ? selectedChild.accentColor || '#FF0000' : theme.pillBg,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                  },
+                ]}
+              >
+                <Ionicons name="list" size={14} color={active ? '#FFFFFF' : theme.text} />
+                <Text style={[styles.categoryText, { color: active ? '#FFFFFF' : theme.text }]}>
+                  {pl.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
 
       {/* Real YouTube Shorts Shelf inside Home Feed */}
       {!disableShorts && shortsVideos.length > 0 && selectedCategory === 'All' && !searchQuery.trim() && (

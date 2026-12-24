@@ -71,6 +71,21 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(settings),
       }),
+    updateProfile: (childId: string, data: { avatar?: string; accentColor?: string }) =>
+      apiFetch(`/api/children/${childId}/profile`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    setPaused: (childId: string, paused: boolean) =>
+      apiFetch<{ success: boolean; paused: boolean }>(`/api/children/${childId}/pause`, {
+        method: 'POST',
+        body: JSON.stringify({ paused }),
+      }),
+    grantBonus: (childId: string, minutes = 15, tzOffsetMins = new Date().getTimezoneOffset()) =>
+      apiFetch<{ success: boolean; bonusMins: number }>(`/api/children/${childId}/bonus`, {
+        method: 'POST',
+        body: JSON.stringify({ minutes, tzOffsetMins }),
+      }),
     delete: (childId: string) =>
       apiFetch(`/api/children/${childId}`, { method: 'DELETE' }),
   },
@@ -128,6 +143,51 @@ export const api = {
   usage: {
     get: (childId: string, tzOffsetMins = new Date().getTimezoneOffset()) =>
       apiFetch<any>(`/api/usage?childId=${childId}&tzOffsetMins=${tzOffsetMins}`),
+    listRequests: (childId: string) =>
+      apiFetch<Array<{ id: string; minutes: number; note?: string; status: string; requestedAt: string }>>(
+        `/api/usage/requests?childId=${childId}`
+      ),
+    respondRequest: (
+      childId: string,
+      requestId: string,
+      action: 'approve' | 'deny',
+      tzOffsetMins = new Date().getTimezoneOffset()
+    ) =>
+      apiFetch<{ success: boolean; status: string; bonusAdded: number }>(
+        `/api/usage/requests/${requestId}/respond`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ childId, action, tzOffsetMins }),
+        }
+      ),
+  },
+
+  // ─── Curated Playlists ──────────────────────────────────────────────────────
+  playlists: {
+    list: (childId: string) => apiFetch<Array<{ id: string; name: string; description?: string; videoIds: string[] }>>(`/api/playlists?childId=${childId}`),
+    create: (childId: string, name: string, description?: string) =>
+      apiFetch<{ id: string; name: string; description?: string; videoIds: string[] }>('/api/playlists', {
+        method: 'POST',
+        body: JSON.stringify({ childId, name, ...(description ? { description } : {}) }),
+      }),
+    addVideo: (playlistId: string, childId: string, videoId: string) =>
+      apiFetch(`/api/playlists/${playlistId}/videos`, {
+        method: 'POST',
+        body: JSON.stringify({ childId, videoId }),
+      }),
+    removeVideo: (playlistId: string, childId: string, videoId: string) =>
+      apiFetch(`/api/playlists/${playlistId}/videos/${videoId}?childId=${childId}`, { method: 'DELETE' }),
+    delete: (playlistId: string, childId: string) =>
+      apiFetch(`/api/playlists/${playlistId}?childId=${childId}`, { method: 'DELETE' }),
+  },
+
+  // ─── Linked Devices & Remote Revoke ─────────────────────────────────────────
+  devices: {
+    list: () => apiFetch<Array<{ id: string; deviceId: string; deviceName: string; childId?: string | null; revoked: boolean; lastSeenAt?: string }>>('/api/devices'),
+    revoke: (deviceId: string) =>
+      apiFetch(`/api/devices/${deviceId}/revoke`, { method: 'POST' }),
+    delete: (deviceId: string) =>
+      apiFetch(`/api/devices/${deviceId}`, { method: 'DELETE' }),
   },
 
   // ─── Content Insights & AI Parent Assistant ─────────────────────────────────
