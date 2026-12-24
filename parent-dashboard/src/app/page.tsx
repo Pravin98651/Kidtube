@@ -26,6 +26,22 @@ interface ChannelSearchResult {
   thumbnail: string;
 }
 
+interface VideoSearchResult {
+  videoId: string;
+  title: string;
+  channelId: string;
+  channelTitle: string;
+  thumbnail: string;
+}
+
+interface AllowedVideo {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  thumbnail?: string;
+  moderationStatus?: string;
+}
+
 interface Video {
   id: string;
   videoId: string;
@@ -69,6 +85,12 @@ export default function Home() {
   const [searchResults, setSearchResults] = useState<ChannelSearchResult[]>([]);
   const [searchingChannels, setSearchingChannels] = useState(false);
   const [addingChannelId, setAddingChannelId] = useState<string | null>(null);
+  const [allowedVideos, setAllowedVideos] = useState<AllowedVideo[]>([]);
+  const [videoQuery, setVideoQuery] = useState('');
+  const [videoSearchResults, setVideoSearchResults] = useState<VideoSearchResult[]>([]);
+  const [searchingVideos, setSearchingVideos] = useState(false);
+  const [videoSearchError, setVideoSearchError] = useState('');
+  const [addingVideoId, setAddingVideoId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [message, setMessage] = useState<Message>({ text: '', type: '' });
 
@@ -115,6 +137,10 @@ export default function Home() {
     api.channels.list(child.id)
       .then(setChannels)
       .catch(() => setChannels([]));
+
+    api.videos.listAllowed(child.id)
+      .then(setAllowedVideos)
+      .catch(() => setAllowedVideos([]));
 
     setLoadingHistory(true);
     api.history.list(child.id)
@@ -243,6 +269,62 @@ export default function Home() {
       showMessage(err.message || `Failed to add ${result.title}.`, 'error');
     } finally {
       setAddingChannelId(null);
+    }
+  };
+
+  // ─── Action: Search Videos by Name (debounced, skips URLs) ────────────────
+  useEffect(() => {
+    const q = videoQuery.trim();
+    const looksLikeUrl = q.includes('youtube.com') || q.includes('youtu.be');
+    if (!selectedChild || q.length < 2 || looksLikeUrl) {
+      setVideoSearchResults([]);
+      setVideoSearchError('');
+      setSearchingVideos(false);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingVideos(true);
+      setVideoSearchError('');
+      try {
+        const results = await api.videos.search(q);
+        setVideoSearchResults(results);
+      } catch (err: any) {
+        setVideoSearchResults([]);
+        setVideoSearchError(err?.message || 'Failed to search YouTube videos.');
+      } finally {
+        setSearchingVideos(false);
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [videoQuery, selectedChild]);
+
+  // ─── Action: Allow Single Video (Search Result or Pasted URL/ID) ──────────
+  const handleAllowVideo = async (queryOrId: string, label?: string) => {
+    if (!selectedChild || !queryOrId.trim()) return;
+    setAddingVideoId(queryOrId);
+    showMessage(`Allowing ${label || 'video'}...`, 'info', 30000);
+    try {
+      const res = await api.videos.allow(selectedChild.id, queryOrId.trim());
+      showMessage(res.message || 'Video allowed!', 'success');
+      setVideoQuery('');
+      setVideoSearchResults([]);
+      const updated = await api.videos.listAllowed(selectedChild.id);
+      setAllowedVideos(updated);
+    } catch (err: any) {
+      showMessage(err.message || 'Failed to allow video.', 'error');
+    } finally {
+      setAddingVideoId(null);
+    }
+  };
+
+  const handleRemoveAllowedVideo = async (videoId: string) => {
+    if (!selectedChild) return;
+    try {
+      await api.videos.removeAllowed(selectedChild.id, videoId);
+      setAllowedVideos((prev) => prev.filter((v) => v.videoId !== videoId));
+      showMessage('Video removed from allowed list.', 'success');
+    } catch (err: any) {
+      showMessage(err.message || 'Failed to remove video.', 'error');
     }
   };
 
@@ -633,6 +715,130 @@ export default function Home() {
                       Remove
                     </button>
                   </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Allow Specific Videos (Single-Video Whitelist + Search) */}
+        <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
+          <h2 className="text-xl font-semibold mb-1">Allow Specific Videos for {selectedChild.name}</h2>
+          <p className="text-xs text-gray-500 mb-4">
+            Search any YouTube video by name or paste a YouTube URL/ID to allow only that video without approving its whole channel.
+          </p>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAllowVideo(videoQuery, 'video');
+            }}
+            className="flex gap-4 mb-3"
+          >
+            <input
+              type="text"
+              value={videoQuery}
+              onChange={(e) => setVideoQuery(e.target.value)}
+              placeholder="Search video name or paste YouTube URL (e.g. https://youtu.be/...)"
+              disabled={Boolean(addingVideoId)}
+              className="flex-1 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:border-gray-700"
+            />
+            <button
+              type="submit"
+              disabled={Boolean(addingVideoId) || !videoQuery.trim()}
+              className="px-6 py-2 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white font-medium rounded-lg transition-colors"
+            >
+              {addingVideoId ? 'Adding...' : 'Allow Video'}
+            </button>
+          </form>
+
+          {(searchingVideos || videoSearchError || videoSearchResults.length > 0) && (
+            <div className="mb-6 border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden divide-y divide-gray-100 dark:divide-gray-700 bg-gray-50 dark:bg-gray-900">
+              {searchingVideos ? (
+                <div className="p-4 text-sm text-gray-500">Searching YouTube videos...</div>
+              ) : videoSearchError ? (
+                <div className="p-4 text-sm text-red-500">{videoSearchError}</div>
+              ) : (
+                videoSearchResults.map((result) => {
+                  const alreadyAllowed = allowedVideos.some((v) => v.videoId === result.videoId);
+                  const isAdding = addingVideoId === result.videoId;
+                  return (
+                    <div
+                      key={result.videoId}
+                      className="flex items-center gap-3 p-3 hover:bg-white dark:hover:bg-gray-800 transition-colors"
+                    >
+                      {result.thumbnail ? (
+                        <img
+                          src={result.thumbnail}
+                          alt={result.title}
+                          className="w-20 h-12 rounded object-cover flex-shrink-0"
+                        />
+                      ) : (
+                        <div className="w-20 h-12 rounded bg-gray-300 dark:bg-gray-700 flex-shrink-0" />
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm truncate">{result.title}</p>
+                        <p className="text-xs text-gray-500 truncate mt-0.5">{result.channelTitle}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={alreadyAllowed || isAdding}
+                        onClick={() => handleAllowVideo(result.videoId, result.title)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors flex-shrink-0 ${
+                          alreadyAllowed
+                            ? 'bg-gray-200 dark:bg-gray-700 text-gray-500 cursor-default'
+                            : 'bg-green-600 hover:bg-green-700 text-white disabled:opacity-50'
+                        }`}
+                      >
+                        {alreadyAllowed ? 'Allowed ✓' : isAdding ? 'Adding...' : '+ Allow'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          <h3 className="font-semibold text-lg mb-3">Individually Allowed Videos</h3>
+          {allowedVideos.length === 0 ? (
+            <p className="text-gray-500 text-sm">No single videos added yet. Search or paste a YouTube link above!</p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {allowedVideos.map((video) => (
+                <div
+                  key={video.videoId}
+                  className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-100 dark:border-gray-700"
+                >
+                  {video.thumbnail && (
+                    <img
+                      src={video.thumbnail}
+                      alt={video.title}
+                      className="w-20 h-12 rounded object-cover flex-shrink-0"
+                    />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-sm truncate">{video.title}</p>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <p className="text-xs text-gray-500 truncate">{video.channelTitle}</p>
+                      {video.moderationStatus && video.moderationStatus !== 'safe_candidate' && (
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                            video.moderationStatus === 'high_risk'
+                              ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                              : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300'
+                          }`}
+                        >
+                          {video.moderationStatus === 'high_risk' ? 'High Risk' : 'Needs Review'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleRemoveAllowedVideo(video.videoId)}
+                    className="text-red-500 hover:text-red-700 font-medium text-sm transition-colors px-2 py-1 rounded hover:bg-red-50 dark:hover:bg-red-900/20 flex-shrink-0"
+                  >
+                    Remove
+                  </button>
                 </div>
               ))}
             </div>

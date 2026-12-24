@@ -22,7 +22,11 @@ export function useApi() {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(options.headers as Record<string, string>),
         };
-        const res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
+        const res = await fetch(`${BASE_URL}${path}`, {
+          cache: 'no-store',
+          ...options,
+          headers,
+        });
         if (!res.ok) {
           console.warn(`[api] ${options.method || 'GET'} ${path} → ${res.status}`);
           return null;

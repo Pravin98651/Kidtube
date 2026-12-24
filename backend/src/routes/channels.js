@@ -2,18 +2,56 @@ const router = require('express').Router();
 const { db } = require('../firebase');
 const youtube = require('../youtube');
 const videosRoute = require('./videos');
+const { evaluateVideoSafety } = require('../services/moderation');
+const { classifyEducationalCategory } = require('../services/intelligence');
 const authenticate = require('../middleware/authenticate');
-const { requireBody, requireQuery } = require('../middleware/validate');
+const { requireParent, requireChildAccess } = require('../middleware/authorize');
+const {
+  validateBody,
+  validateQuery,
+  validateParams,
+  strictString,
+  strictId,
+} = require('../middleware/validate');
 
-// POST /api/channels — approve one or more channels for a child
-router.post('/', authenticate, requireBody('query', 'childId'), async (req, res) => {
-  const { query, childId } = req.body;
-  const userId = req.user.uid;
+const MAX_CHANNELS_PER_BATCH = 10;
 
-  const queries = query
-    .split(',')
-    .map((q) => q.trim())
-    .filter((q) => q.length > 0);
+// POST /api/channels — PARENT ONLY: approve one or more channels for a child
+router.post(
+  '/',
+  authenticate,
+  requireParent,
+  validateBody({
+    query: strictString({ required: true, min: 1, max: 500 }),
+    childId: strictId({ required: true }),
+  }),
+  requireChildAccess('body'),
+  async (req, res) => {
+    const { query, childId } = req.body;
+    const userId = req.user.uid;
+
+    const queries = query
+      .split(',')
+      .map((q) => q.trim())
+      .filter((q) => q.length > 0);
+
+    if (queries.length === 0) {
+      return res.status(400).json({
+        error: 'Validation failed.',
+        details: [{ field: 'query', message: 'At least one channel query is required.' }],
+      });
+    }
+    if (queries.length > MAX_CHANNELS_PER_BATCH) {
+      return res.status(400).json({
+        error: 'Validation failed.',
+        details: [
+          {
+            field: 'query',
+            message: `Maximum ${MAX_CHANNELS_PER_BATCH} channels may be added per request.`,
+          },
+        ],
+      });
+    }
 
   let totalProcessed = 0;
   let totalApproved = 0;
@@ -55,7 +93,13 @@ router.post('/', authenticate, requireBody('query', 'childId'), async (req, res)
 
           const batch = db.batch();
           for (const video of approvedVideos) {
-            batch.set(db.collection('videos').doc(video.videoId), video, { merge: true });
+            const moderation = evaluateVideoSafety(video);
+            const intelligence = classifyEducationalCategory(video);
+            batch.set(
+              db.collection('videos').doc(video.videoId),
+              { ...video, moderation, intelligence },
+              { merge: true }
+            );
           }
           await batch.commit();
         }
@@ -95,9 +139,16 @@ router.post('/', authenticate, requireBody('query', 'childId'), async (req, res)
   }
 });
 
-// GET /api/channels/search?q=xxx — search YouTube channels by name
-router.get('/search', authenticate, requireQuery('q'), async (req, res) => {
-  const q = String(req.query.q || '').trim();
+// GET /api/channels/search?q=xxx — PARENT ONLY: search YouTube channels by name
+router.get(
+  '/search',
+  authenticate,
+  requireParent,
+  validateQuery({
+    q: strictString({ required: true, min: 1, max: 100 }),
+  }),
+  async (req, res) => {
+    const q = req.query.q;
   if (q.length < 2) {
     return res.status(200).json([]);
   }
@@ -110,8 +161,14 @@ router.get('/search', authenticate, requireQuery('q'), async (req, res) => {
   }
 });
 
-// GET /api/channels?childId=xxx — list approved channels for a child
-router.get('/', authenticate, requireQuery('childId'), async (req, res) => {
+// GET /api/channels?childId=xxx — PARENT ONLY: list approved channels for a child
+router.get(
+  '/',
+  authenticate,
+  requireParent,
+  validateQuery({ childId: strictId({ required: true }) }),
+  requireChildAccess('query'),
+  async (req, res) => {
   const { childId } = req.query;
   try {
     const snapshot = await db
@@ -130,8 +187,15 @@ router.get('/', authenticate, requireQuery('childId'), async (req, res) => {
   }
 });
 
-// DELETE /api/channels/:id?childId=xxx — remove a channel for a child
-router.delete('/:id', authenticate, requireQuery('childId'), async (req, res) => {
+// DELETE /api/channels/:id?childId=xxx — PARENT ONLY: remove a channel for a child
+router.delete(
+  '/:id',
+  authenticate,
+  requireParent,
+  validateParams({ id: strictId({ required: true }) }),
+  validateQuery({ childId: strictId({ required: true }) }),
+  requireChildAccess('query'),
+  async (req, res) => {
   const { childId } = req.query;
   const { id } = req.params;
   try {

@@ -2,6 +2,7 @@ import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { View, StyleSheet, useWindowDimensions, Platform, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import YoutubePlayer, { YoutubeIframeRef } from 'react-native-youtube-iframe';
+import { isAllowedYoutubeEmbedUrl } from '../utils/videoHelpers';
 
 interface SafeVideoPlayerProps {
   videoId: string;
@@ -100,17 +101,7 @@ export default function SafeVideoPlayer({
   const handleShouldStartLoad = useCallback(
     (request: { url?: string; mainDocumentURL?: string }) => {
       const url = request.mainDocumentURL || request.url || '';
-      if (!url) return false;
-      if (url === 'about:blank' || url.startsWith('data:')) return true;
-      if (url.startsWith('https://lonelycpp.github.io/react-native-youtube-iframe/')) return true;
-      if (
-        url.startsWith(`https://www.youtube.com/embed/${videoId}`) ||
-        url.startsWith(`https://www.youtube-nocookie.com/embed/${videoId}`)
-      ) {
-        return true;
-      }
-      // Block everything else (youtube.com/watch, youtu.be, intent://, vnd.youtube://, other embeds)
-      return false;
+      return isAllowedYoutubeEmbedUrl(url, videoId);
     },
     [videoId]
   );

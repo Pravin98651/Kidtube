@@ -1,0 +1,63 @@
+name: CI Tests & Type Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend Tests & Syntax
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      NODE_ENV: test
+      JWT_SECRET: ci-only-non-production-jwt-secret-key-32chars!
+      SYNC_SECRET: ci-only-non-production-sync-secret-key-32chars!
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: node -c index.js && node -c src/youtube.js && node -c src/config/secrets.js && node -c src/utils/password.js
+      - run: npm test
+
+  parent-dashboard:
+    name: Parent Dashboard Type Check & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: parent-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: parent-dashboard/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+
+  child-app:
+    name: Child App Type Check & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: child-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: child-app/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test

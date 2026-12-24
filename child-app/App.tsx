@@ -19,6 +19,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import SafeVideoPlayer from './components/SafeVideoPlayer';
 import MathTollbooth from './components/MathTollbooth';
+import {
+  formatDuration,
+  formatRelativeTime,
+  isShortVideo,
+  isChildLocked,
+} from './utils/videoHelpers';
 import { useState, useEffect, useRef, memo, useCallback, useMemo } from 'react';
 import { useApi } from './hooks/useApi';
 
@@ -63,43 +69,14 @@ const getThumbnailUrl = (video: Video, size: 'small' | 'medium' | 'large' = 'med
   return 'https://via.placeholder.com/640x360.png?text=No+Thumbnail';
 };
 
-const formatDuration = (secs?: number) => {
-  if (!secs || secs <= 0) return '';
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
-  if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-  return `${m}:${s.toString().padStart(2, '0')}`;
-};
-
-const formatRelativeTime = (isoDate?: string) => {
-  if (!isoDate) return 'Recent';
-  const diffMs = Date.now() - new Date(isoDate).getTime();
-  if (Number.isNaN(diffMs) || diffMs < 0) return 'Recent';
-  const mins = Math.floor(diffMs / 60000);
-  if (mins < 60) return `${Math.max(1, mins)}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  const weeks = Math.floor(days / 7);
-  if (weeks < 5) return `${weeks}w ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  return `${Math.floor(days / 365)}y ago`;
-};
-
-const isShortVideo = (v: Video) =>
-  Boolean(v.isShort) ||
-  (typeof v.duration === 'number' && v.duration > 0 && v.duration <= 61) ||
-  /#shorts?\b/i.test(v.title || '');
-
 // Memoized Video Card (YouTube Home Feed)
-const VideoCard = memo(({ video, onPress }: { video: Video; onPress: () => void }) => {
+const VideoCard = memo(({ video, onPress, dark = false }: { video: Video; onPress: () => void; dark?: boolean }) => {
   const durationLabel = formatDuration(video.duration);
+  const textColor = dark ? '#FFFFFF' : '#0F0F0F';
+  const subColor = dark ? '#AAAAAA' : '#606060';
   return (
     <TouchableOpacity style={styles.videoCard} onPress={onPress} activeOpacity={0.9}>
-      <View style={styles.thumbnailWrapper}>
+      <View style={[styles.thumbnailWrapper, dark && { backgroundColor: '#272727' }]}>
         <Image source={{ uri: getThumbnailUrl(video) }} style={styles.thumbnail} resizeMode="cover" />
         {durationLabel ? (
           <View style={styles.durationBadge}>
@@ -115,15 +92,15 @@ const VideoCard = memo(({ video, onPress }: { video: Video; onPress: () => void 
           style={styles.channelAvatar}
         />
         <View style={styles.videoTextContainer}>
-          <Text style={styles.videoTitle} numberOfLines={2}>
+          <Text style={[styles.videoTitle, { color: textColor }]} numberOfLines={2}>
             {video.title}
           </Text>
-          <Text style={styles.videoSubtitle} numberOfLines={1}>
+          <Text style={[styles.videoSubtitle, { color: subColor }]} numberOfLines={1}>
             {video.channelTitle} • {formatRelativeTime(video.publishedAt)}
           </Text>
         </View>
         <View style={styles.menuDotsBtn}>
-          <Ionicons name="ellipsis-vertical" size={18} color="#606060" />
+          <Ionicons name="ellipsis-vertical" size={18} color={subColor} />
         </View>
       </View>
     </TouchableOpacity>
@@ -132,11 +109,13 @@ const VideoCard = memo(({ video, onPress }: { video: Video; onPress: () => void 
 VideoCard.displayName = 'VideoCard';
 
 // Compact horizontal card for "Up Next" in Watch mode
-const UpNextCard = memo(({ video, onPress }: { video: Video; onPress: () => void }) => {
+const UpNextCard = memo(({ video, onPress, dark = false }: { video: Video; onPress: () => void; dark?: boolean }) => {
   const durationLabel = formatDuration(video.duration);
+  const textColor = dark ? '#FFFFFF' : '#0F0F0F';
+  const subColor = dark ? '#AAAAAA' : '#606060';
   return (
     <TouchableOpacity style={styles.upNextCard} onPress={onPress} activeOpacity={0.85}>
-      <View style={styles.upNextThumbWrap}>
+      <View style={[styles.upNextThumbWrap, dark && { backgroundColor: '#272727' }]}>
         <Image source={{ uri: getThumbnailUrl(video, 'small') }} style={styles.upNextThumb} resizeMode="cover" />
         {durationLabel ? (
           <View style={styles.upNextDurationBadge}>
@@ -145,10 +124,10 @@ const UpNextCard = memo(({ video, onPress }: { video: Video; onPress: () => void
         ) : null}
       </View>
       <View style={styles.upNextInfo}>
-        <Text style={styles.upNextTitle} numberOfLines={2}>
+        <Text style={[styles.upNextTitle, { color: textColor }]} numberOfLines={2}>
           {video.title}
         </Text>
-        <Text style={styles.upNextMeta} numberOfLines={1}>
+        <Text style={[styles.upNextMeta, { color: subColor }]} numberOfLines={1}>
           {video.channelTitle} • {formatRelativeTime(video.publishedAt)}
         </Text>
       </View>
@@ -183,6 +162,7 @@ export default function App() {
   const [subsChannelFilter, setSubsChannelFilter] = useState<string>('All');
   const [currentTab, setCurrentTab] = useState<TabName>('Home');
   const [playingShortId, setPlayingShortId] = useState<string | null>(null);
+  const [darkMode, setDarkMode] = useState(false);
   const [currentShortIndex, setCurrentShortIndex] = useState(0);
   const [shortsMuted, setShortsMuted] = useState(false);
 
@@ -225,11 +205,23 @@ export default function App() {
 
   // INITIAL LOAD
   useEffect(() => {
-    const checkToken = async () => {
-      const storedToken = await AsyncStorage.getItem('kidtube_token');
+    const checkTokenAndTheme = async () => {
+      const [storedToken, storedTheme] = await Promise.all([
+        AsyncStorage.getItem('kidtube_token'),
+        AsyncStorage.getItem('kidtube_theme'),
+      ]);
       if (storedToken) setToken(storedToken);
+      if (storedTheme === 'dark') setDarkMode(true);
     };
-    checkToken();
+    checkTokenAndTheme();
+  }, []);
+
+  const toggleDarkMode = useCallback(() => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      AsyncStorage.setItem('kidtube_theme', next ? 'dark' : 'light').catch(() => {});
+      return next;
+    });
   }, []);
 
   // FETCH GLOBAL SETTINGS & CHILDREN
@@ -444,7 +436,7 @@ export default function App() {
       } catch {}
     };
 
-    const interval = setInterval(silentSync, 15000);
+    const interval = setInterval(silentSync, 5000);
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         silentSync();
@@ -481,16 +473,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [selectedChild?.id]);
 
-  const isLocked = () => {
-    if (!selectedChild) return false;
-    if (selectedChild.dailyLimitMins > 0 && timeSpentToday >= selectedChild.dailyLimitMins) return true;
-    if (selectedChild.bedtime && selectedChild.bedtime.length === 5) {
-      const now = new Date();
-      const currentStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
-      if (currentStr >= selectedChild.bedtime) return true;
-    }
-    return false;
-  };
+  const isLocked = () => isChildLocked(selectedChild, timeSpentToday);
 
   const handleLogin = async () => {
     if (!email || !password) return;
@@ -738,8 +721,10 @@ export default function App() {
   };
 
   const renderHomeItem = useCallback(
-    ({ item }: { item: Video }) => <VideoCard video={item} onPress={() => handleVideoSelect(item)} />,
-    [handleVideoSelect]
+    ({ item }: { item: Video }) => (
+      <VideoCard video={item} dark={darkMode} onPress={() => handleVideoSelect(item)} />
+    ),
+    [handleVideoSelect, darkMode]
   );
 
   const renderShortItem = useCallback(
@@ -968,8 +953,33 @@ export default function App() {
     );
   }
 
+  // Theme Palette (YouTube Light / YouTube Dark)
+  const theme = darkMode
+    ? {
+        bg: '#0F0F0F',
+        surface: '#272727',
+        border: '#272727',
+        text: '#FFFFFF',
+        subText: '#AAAAAA',
+        pillBg: '#272727',
+        pillActiveBg: '#FFFFFF',
+        pillActiveText: '#0F0F0F',
+        divider: '#272727',
+      }
+    : {
+        bg: '#FFFFFF',
+        surface: '#F9FAFB',
+        border: '#E5E5E5',
+        text: '#0F0F0F',
+        subText: '#606060',
+        pillBg: '#F2F2F2',
+        pillActiveBg: '#0F0F0F',
+        pillActiveText: '#FFFFFF',
+        divider: '#F2F2F2',
+      };
+
   const YouTubeHeader = (
-    <View style={styles.headerSection}>
+    <View style={[styles.headerSection, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
       <View style={styles.header}>
         <TouchableOpacity
           style={styles.logoContainer}
@@ -985,10 +995,14 @@ export default function App() {
           <View style={styles.youtubeIcon}>
             <Ionicons name="play" size={12} color="#FFFFFF" style={{ marginLeft: 1 }} />
           </View>
-          <Text style={styles.headerTitle}>YouTube</Text>
+          <Text style={[styles.headerTitle, { color: theme.text }]}>YouTube</Text>
         </TouchableOpacity>
 
         <View style={styles.headerIcons}>
+          <TouchableOpacity onPress={toggleDarkMode} style={styles.headerIconBtn} accessibilityLabel="Toggle dark theme">
+            <Ionicons name={darkMode ? 'sunny-outline' : 'moon-outline'} size={21} color={theme.text} />
+          </TouchableOpacity>
+
           <TouchableOpacity
             onPress={() => {
               setSearchOpen((prev) => !prev);
@@ -996,7 +1010,7 @@ export default function App() {
             }}
             style={styles.headerIconBtn}
           >
-            <Ionicons name={searchOpen ? 'close' : 'search'} size={22} color="#0F0F0F" />
+            <Ionicons name={searchOpen ? 'close' : 'search'} size={22} color={theme.text} />
           </TouchableOpacity>
 
           <TouchableOpacity onPress={() => setSelectedChild(null)} style={styles.avatarBtn}>
@@ -1008,12 +1022,12 @@ export default function App() {
       </View>
 
       {searchOpen && (
-        <View style={styles.searchBarRow}>
-          <Ionicons name="search" size={18} color="#606060" style={{ marginRight: 8 }} />
+        <View style={[styles.searchBarRow, { backgroundColor: theme.pillBg }]}>
+          <Ionicons name="search" size={18} color={theme.subText} style={{ marginRight: 8 }} />
           <TextInput
-            style={styles.searchInput}
+            style={[styles.searchInput, { color: theme.text }]}
             placeholder="Search YouTube"
-            placeholderTextColor="#606060"
+            placeholderTextColor={theme.subText}
             value={searchQuery}
             onChangeText={(text) => {
               setSearchQuery(text);
@@ -1026,7 +1040,7 @@ export default function App() {
           />
           {searchQuery ? (
             <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={18} color="#606060" />
+              <Ionicons name="close-circle" size={18} color={theme.subText} />
             </TouchableOpacity>
           ) : null}
         </View>
@@ -1037,7 +1051,7 @@ export default function App() {
   const ListHeader = () => (
     <View>
       {/* Category Chips */}
-      <View style={styles.categoriesWrapper}>
+      <View style={[styles.categoriesWrapper, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
         <FlatList
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -1045,10 +1059,20 @@ export default function App() {
           keyExtractor={(item) => item}
           renderItem={({ item }) => (
             <TouchableOpacity
-              style={[styles.categoryPill, selectedCategory === item && styles.categoryPillActive]}
+              style={[
+                styles.categoryPill,
+                { backgroundColor: theme.pillBg },
+                selectedCategory === item && { backgroundColor: theme.pillActiveBg },
+              ]}
               onPress={() => setSelectedCategory(item)}
             >
-              <Text style={[styles.categoryText, selectedCategory === item && styles.categoryTextActive]}>
+              <Text
+                style={[
+                  styles.categoryText,
+                  { color: theme.text },
+                  selectedCategory === item && { color: theme.pillActiveText },
+                ]}
+              >
                 {item}
               </Text>
             </TouchableOpacity>
@@ -1059,12 +1083,12 @@ export default function App() {
 
       {/* Real YouTube Shorts Shelf inside Home Feed */}
       {!disableShorts && shortsVideos.length > 0 && selectedCategory === 'All' && !searchQuery.trim() && (
-        <View style={styles.shortsShelfSection}>
+        <View style={[styles.shortsShelfSection, { backgroundColor: theme.bg, borderBottomColor: theme.divider }]}>
           <View style={styles.shortsShelfHeader}>
             <View style={styles.shortsShelfBadge}>
               <Ionicons name="flash" size={16} color="#FFFFFF" />
             </View>
-            <Text style={styles.shortsShelfTitle}>Shorts</Text>
+            <Text style={[styles.shortsShelfTitle, { color: theme.text }]}>Shorts</Text>
           </View>
           <FlatList
             horizontal
@@ -1104,22 +1128,22 @@ export default function App() {
       .slice(0, 20);
 
     return (
-      <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
         {YouTubeHeader}
         <View style={styles.playerSectionPinned}>
           <SafeVideoPlayer key={activeVideo.videoId} videoId={activeVideo.videoId} />
         </View>
 
         <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-          <View style={styles.watchDetails}>
+          <View style={[styles.watchDetails, { borderBottomColor: theme.border }]}>
             <View style={styles.watchTitleRow}>
-              <Text style={styles.watchTitle}>{activeVideo.title}</Text>
+              <Text style={[styles.watchTitle, { color: theme.text }]}>{activeVideo.title}</Text>
               <TouchableOpacity onPress={() => setActiveVideo(null)} style={styles.watchCloseBtn}>
-                <Ionicons name="chevron-down" size={22} color="#0F0F0F" />
+                <Ionicons name="chevron-down" size={22} color={theme.text} />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.watchMeta}>
+            <Text style={[styles.watchMeta, { color: theme.subText }]}>
               {formatRelativeTime(activeVideo.publishedAt)}
             </Text>
 
@@ -1131,40 +1155,48 @@ export default function App() {
                 style={styles.watchChannelAvatar}
               />
               <View style={{ flex: 1 }}>
-                <Text style={styles.watchChannelName}>{activeVideo.channelTitle}</Text>
+                <Text style={[styles.watchChannelName, { color: theme.text }]}>{activeVideo.channelTitle}</Text>
               </View>
-              <View style={styles.subscribedChannelBadge}>
-                <Ionicons name="notifications-outline" size={14} color="#0F0F0F" />
-                <Text style={styles.subscribedChannelText}>Subscribed</Text>
-                <Ionicons name="chevron-down" size={14} color="#0F0F0F" />
+              <View style={[styles.subscribedChannelBadge, { backgroundColor: theme.pillBg }]}>
+                <Ionicons name="notifications-outline" size={14} color={theme.text} />
+                <Text style={[styles.subscribedChannelText, { color: theme.text }]}>Subscribed</Text>
+                <Ionicons name="chevron-down" size={14} color={theme.text} />
               </View>
             </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.watchActionsRow}>
               <TouchableOpacity
-                style={[styles.watchActionPill, isLiked && styles.watchActionPillActive]}
+                style={[
+                  styles.watchActionPill,
+                  { backgroundColor: theme.pillBg },
+                  isLiked && { backgroundColor: theme.pillActiveBg },
+                ]}
                 onPress={() => toggleLike(activeVideo.videoId)}
               >
                 <Ionicons
                   name={isLiked ? 'thumbs-up' : 'thumbs-up-outline'}
                   size={16}
-                  color={isLiked ? '#FFFFFF' : '#0F0F0F'}
+                  color={isLiked ? theme.pillActiveText : theme.text}
                 />
-                <Text style={[styles.watchActionText, isLiked && { color: '#FFFFFF' }]}>
+                <Text style={[styles.watchActionText, { color: isLiked ? theme.pillActiveText : theme.text }]}>
                   {isLiked ? 'Liked' : 'Like'}
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={[styles.watchActionPill, isSaved && styles.watchActionPillActive]}
+                style={[
+                  styles.watchActionPill,
+                  { backgroundColor: theme.pillBg },
+                  isSaved && { backgroundColor: theme.pillActiveBg },
+                ]}
                 onPress={() => toggleSave(activeVideo.videoId)}
               >
                 <Ionicons
                   name={isSaved ? 'bookmark' : 'bookmark-outline'}
                   size={16}
-                  color={isSaved ? '#FFFFFF' : '#0F0F0F'}
+                  color={isSaved ? theme.pillActiveText : theme.text}
                 />
-                <Text style={[styles.watchActionText, isSaved && { color: '#FFFFFF' }]}>
+                <Text style={[styles.watchActionText, { color: isSaved ? theme.pillActiveText : theme.text }]}>
                   {isSaved ? 'Saved' : 'Save'}
                 </Text>
               </TouchableOpacity>
@@ -1173,9 +1205,9 @@ export default function App() {
           </View>
 
           <View style={styles.upNextSection}>
-            <Text style={styles.upNextHeader}>Up Next</Text>
+            <Text style={[styles.upNextHeader, { color: theme.text }]}>Up Next</Text>
             {upNextVideos.map((v) => (
-              <UpNextCard key={v.videoId} video={v} onPress={() => handleVideoSelect(v)} />
+              <UpNextCard key={v.videoId} video={v} dark={darkMode} onPress={() => handleVideoSelect(v)} />
             ))}
           </View>
         </ScrollView>
@@ -1240,18 +1272,18 @@ export default function App() {
   const renderSubsTab = () => {
     const channelNames = categories.filter((c) => c !== 'All');
     return (
-      <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
         {YouTubeHeader}
-        <View style={styles.subsChannelsBar}>
+        <View style={[styles.subsChannelsBar, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, gap: 16 }}>
             <TouchableOpacity
               style={styles.subsAvatarItem}
               onPress={() => setSubsChannelFilter('All')}
             >
-              <View style={[styles.subsAllCircle, subsChannelFilter === 'All' && styles.subsAvatarRing]}>
-                <Ionicons name="albums" size={24} color={subsChannelFilter === 'All' ? '#FF0000' : '#0F0F0F'} />
+              <View style={[styles.subsAllCircle, { backgroundColor: theme.pillBg }, subsChannelFilter === 'All' && styles.subsAvatarRing]}>
+                <Ionicons name="albums" size={24} color={subsChannelFilter === 'All' ? '#FF0000' : theme.text} />
               </View>
-              <Text style={styles.subsAvatarLabel} numberOfLines={1}>
+              <Text style={[styles.subsAvatarLabel, { color: theme.subText }]} numberOfLines={1}>
                 All
               </Text>
             </TouchableOpacity>
@@ -1314,60 +1346,75 @@ export default function App() {
     const progressPct = limit > 0 ? Math.min(100, Math.round((timeSpentToday / limit) * 100)) : 0;
 
     return (
-      <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
         {YouTubeHeader}
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16 }}>
           {/* Profile Banner */}
-          <View style={styles.youProfileCard}>
+          <View style={[styles.youProfileCard, { backgroundColor: theme.surface }]}>
             <View style={styles.youAvatarLarge}>
               <Text style={styles.youAvatarInitial}>
                 {(selectedChild.name || 'K').charAt(0).toUpperCase()}
               </Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.youName}>{selectedChild.name}</Text>
-              <Text style={styles.youSub}>⭐ {selectedChild.stars || 0} Stars earned</Text>
+              <Text style={[styles.youName, { color: theme.text }]}>{selectedChild.name}</Text>
+              <Text style={[styles.youSub, { color: theme.subText }]}>⭐ {selectedChild.stars || 0} Stars earned</Text>
             </View>
             <TouchableOpacity
-              style={styles.youSwitchBtn}
+              style={[styles.youSwitchBtn, { backgroundColor: theme.pillBg }]}
               onPress={() => {
                 setSelectedChild(null);
                 setActiveVideo(null);
                 setCurrentTab('Home');
               }}
             >
-              <Ionicons name="people-outline" size={16} color="#0F0F0F" />
-              <Text style={styles.youSwitchText}>Switch</Text>
+              <Ionicons name="people-outline" size={16} color={theme.text} />
+              <Text style={[styles.youSwitchText, { color: theme.text }]}>Switch</Text>
             </TouchableOpacity>
           </View>
 
+          {/* Appearance Toggle */}
+          <TouchableOpacity
+            style={[styles.screenTimeCard, { backgroundColor: theme.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }]}
+            onPress={toggleDarkMode}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name={darkMode ? 'moon' : 'sunny-outline'} size={20} color={theme.text} />
+              <Text style={[styles.screenTimeTitle, { flex: 0, color: theme.text }]}>Appearance</Text>
+            </View>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: theme.subText }}>
+              {darkMode ? 'Dark theme' : 'Light theme'}
+            </Text>
+          </TouchableOpacity>
+
           {/* Screen Time Card */}
-          <View style={styles.screenTimeCard}>
+          <View style={[styles.screenTimeCard, { backgroundColor: theme.surface }]}>
             <View style={styles.screenTimeHeader}>
-              <Ionicons name="time-outline" size={20} color="#0F0F0F" />
-              <Text style={styles.screenTimeTitle}>Today's Screen Time</Text>
-              <Text style={styles.screenTimeValue}>
+              <Ionicons name="time-outline" size={20} color={theme.text} />
+              <Text style={[styles.screenTimeTitle, { color: theme.text }]}>Today's Screen Time</Text>
+              <Text style={[styles.screenTimeValue, { color: theme.text }]}>
                 {limit > 0 ? `${timeSpentToday}m / ${limit}m` : `${timeSpentToday}m (Unlimited)`}
               </Text>
             </View>
             {limit > 0 && (
-              <View style={styles.progressTrack}>
+              <View style={[styles.progressTrack, darkMode && { backgroundColor: '#3F3F3F' }]}>
                 <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
               </View>
             )}
             {selectedChild.bedtime ? (
-              <Text style={styles.bedtimeNote}>Bedtime lock at {selectedChild.bedtime}</Text>
+              <Text style={[styles.bedtimeNote, { color: theme.subText }]}>Bedtime lock at {selectedChild.bedtime}</Text>
             ) : null}
           </View>
 
           {/* History Section */}
-          <Text style={styles.youSectionTitle}>Watch History</Text>
+          <Text style={[styles.youSectionTitle, { color: theme.text }]}>Watch History</Text>
           {watchHistory.length === 0 ? (
-            <Text style={styles.emptyHistoryText}>Videos you watch will show up here.</Text>
+            <Text style={[styles.emptyHistoryText, { color: theme.subText }]}>Videos you watch will show up here.</Text>
           ) : (
             watchHistory.slice(0, 20).map((item, idx) => (
               <UpNextCard
                 key={`hist-${item.videoId}-${idx}`}
+                dark={darkMode}
                 video={{
                   videoId: item.videoId,
                   title: item.title,
@@ -1392,7 +1439,7 @@ export default function App() {
     );
   };
 
-  const isDarkTab = currentTab === 'Shorts';
+  const isDarkTab = darkMode || currentTab === 'Shorts';
 
   return (
     <SafeAreaView style={[styles.container, isDarkTab && { backgroundColor: '#0F0F0F' }]}>

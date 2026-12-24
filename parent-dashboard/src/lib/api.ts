@@ -99,10 +99,51 @@ export const api = {
       apiFetch('/api/videos/hide', { method: 'POST', body: JSON.stringify({ childId, videoId }) }),
     unhide: (childId: string, videoId: string) =>
       apiFetch('/api/videos/unhide', { method: 'POST', body: JSON.stringify({ childId, videoId }) }),
+    search: (q: string) =>
+      apiFetch<Array<{
+        videoId: string;
+        title: string;
+        channelId: string;
+        channelTitle: string;
+        description: string;
+        publishedAt: string;
+        thumbnail: string;
+      }>>(`/api/videos/search?q=${encodeURIComponent(q)}`),
+    listAllowed: (childId: string) => apiFetch<any[]>(`/api/videos/allowed?childId=${childId}`),
+    allow: (childId: string, query: string) =>
+      apiFetch<{ message: string; video: any }>('/api/videos/allow', {
+        method: 'POST',
+        body: JSON.stringify({ childId, query }),
+      }),
+    removeAllowed: (childId: string, videoId: string) =>
+      apiFetch(`/api/videos/allow/${videoId}?childId=${childId}`, { method: 'DELETE' }),
   },
 
   // ─── History ────────────────────────────────────────────────────────────────
   history: {
     list: (childId: string) => apiFetch<any[]>(`/api/history?childId=${childId}`),
+  },
+
+  // ─── Usage & Screen Time (Server-Authoritative) ─────────────────────────────
+  usage: {
+    get: (childId: string, tzOffsetMins = new Date().getTimezoneOffset()) =>
+      apiFetch<any>(`/api/usage?childId=${childId}&tzOffsetMins=${tzOffsetMins}`),
+  },
+
+  // ─── Content Insights & AI Parent Assistant ─────────────────────────────────
+  insights: {
+    get: (childId: string) => apiFetch<any>(`/api/insights?childId=${childId}`),
+  },
+  assistant: {
+    ask: (childId: string, question: string) =>
+      apiFetch<any>('/api/assistant/ask', {
+        method: 'POST',
+        body: JSON.stringify({ childId, question }),
+      }),
+  },
+
+  // ─── Account Deletion (COPPA / GDPR) ────────────────────────────────────────
+  account: {
+    deleteAll: () => apiFetch<{ success: boolean; message: string }>('/api/account', { method: 'DELETE' }),
   },
 };

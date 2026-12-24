@@ -239,9 +239,72 @@ async function searchChannels(query, maxResults = 6) {
   }
 }
 
+/**
+ * Extracts a canonical YouTube video ID from a URL or raw ID string.
+ * Supports: watch?v=, youtu.be/, /shorts/, /embed/, or a raw 11-char ID.
+ */
+function extractVideoId(input) {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.slice(1).split('/')[0];
+      return /^[A-Za-z0-9_-]{6,20}$/.test(id) ? id : null;
+    }
+    if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
+      const vParam = parsed.searchParams.get('v');
+      if (vParam && /^[A-Za-z0-9_-]{6,20}$/.test(vParam)) return vParam;
+      const match = parsed.pathname.match(/^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{6,20})/);
+      if (match) return match[1];
+    }
+  } catch {
+    // Not a URL — fall through
+  }
+  return null;
+}
+
+/**
+ * Searches YouTube for individual videos matching a free-text query (safeSearch: strict).
+ */
+async function searchVideos(query, maxResults = 6) {
+  try {
+    const response = await youtube.search.list({
+      part: 'snippet',
+      q: query,
+      type: 'video',
+      safeSearch: 'strict',
+      maxResults,
+    });
+    return (response.data.items || [])
+      .map((item) => ({
+        videoId: item.id?.videoId || '',
+        title: item.snippet?.title || '',
+        channelId: item.snippet?.channelId || '',
+        channelTitle: item.snippet?.channelTitle || 'Unknown Channel',
+        description: item.snippet?.description || '',
+        publishedAt: item.snippet?.publishedAt || '',
+        thumbnail:
+          item.snippet?.thumbnails?.medium?.url ||
+          item.snippet?.thumbnails?.default?.url ||
+          '',
+      }))
+      .filter((v) => v.videoId);
+  } catch (error) {
+    console.error('Error searching videos:', error);
+    throw error;
+  }
+}
+
 module.exports = {
   resolveChannelId,
   searchChannels,
+  searchVideos,
+  extractVideoId,
   fetchChannelVideos,
   fetchChannelVideosPage,
   filterAndGetVideos

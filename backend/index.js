@@ -13,19 +13,24 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
+const { validateSecrets } = require('./src/config/secrets');
+const { requestLogger, getMetricsSnapshot } = require('./src/utils/logger');
+const authenticate = require('./src/middleware/authenticate');
+const { requireParent } = require('./src/middleware/authorize');
 
 // ─── Environment Integrity Checks ─────────────────────────────────────────────
-if (!process.env.JWT_SECRET) {
-  console.error('❌ FATAL: JWT_SECRET environment variable is missing.');
-  process.exit(1);
-}
-if (!process.env.SYNC_SECRET) {
-  console.error('❌ FATAL: SYNC_SECRET environment variable is missing.');
+try {
+  validateSecrets();
+} catch (err) {
+  console.error(`❌ FATAL: ${err.message}`);
   process.exit(1);
 }
 
 const app = express();
 const PORT = process.env.PORT || 8080;
+
+// Trust first proxy hop (e.g. Render) so req.ip reflects the real client IP for rate limiting
+app.set('trust proxy', 1);
 
 // ─── Global Middleware ────────────────────────────────────────────────────────
 const allowedOrigins = process.env.ALLOWED_ORIGINS 
@@ -42,14 +47,19 @@ app.use(cors({
   }
 }));
 app.use(express.json({ limit: '1mb' }));
+app.use(requestLogger);
 
-// ─── Health Check ─────────────────────────────────────────────────────────────
+// ─── Health & Observability ───────────────────────────────────────────────────
 app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     service: 'KidTube API',
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get('/api/metrics', authenticate, requireParent, (_req, res) => {
+  res.status(200).json(getMetricsSnapshot());
 });
 
 // ─── Route Modules ────────────────────────────────────────────────────────────
@@ -59,6 +69,10 @@ app.use('/api/channels', require('./src/routes/channels'));
 app.use('/api/videos', require('./src/routes/videos'));
 app.use('/api/settings', require('./src/routes/settings'));
 app.use('/api/history', require('./src/routes/history'));
+app.use('/api/usage', require('./src/routes/usage'));
+app.use('/api/account', require('./src/routes/account'));
+app.use('/api/assistant', require('./src/routes/assistant'));
+app.use('/api/insights', require('./src/routes/insights'));
 app.use('/api/sync', require('./src/routes/sync'));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
@@ -68,8 +82,21 @@ app.use((_req, res) => {
 
 // ─── Global Error Handler ────────────────────────────────────────────────────
 app.use((err, _req, res, _next) => {
-  console.error('[unhandled error]', err);
-  res.status(500).json({ error: 'An unexpected server error occurred.' });
+  // Handle malformed JSON payloads cleanly with 400
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      error: 'Invalid JSON payload.',
+      details: [{ field: 'body', message: 'Request body must be valid JSON.' }],
+    });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Payload too large.' });
+  }
+  if (err && err.message === 'Not allowed by CORS') {
+    return res.status(403).json({ error: 'Origin not allowed by CORS.' });
+  }
+  console.error('[unhandled error]', err && err.message ? err.message : 'Unknown error');
+  return res.status(500).json({ error: 'An unexpected server error occurred.' });
 });
 
 // ─── Start Server ─────────────────────────────────────────────────────────────
