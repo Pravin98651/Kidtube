@@ -7,6 +7,7 @@ const { validateBody, strictBoolean } = require('../middleware/validate');
 const DEFAULT_SETTINGS = {
   disableShorts: true,
   educationalTollbooth: false,
+  pausedAll: false,
 };
 
 // GET /api/settings — PARENT or CHILD: fetch global settings for the authenticated account
@@ -35,6 +36,7 @@ router.post(
     {
       disableShorts: strictBoolean({ required: false }),
       educationalTollbooth: strictBoolean({ required: false }),
+      pausedAll: strictBoolean({ required: false }),
     },
     { requireAtLeastOne: true }
   ),
@@ -44,6 +46,7 @@ router.post(
     if (req.body.educationalTollbooth !== undefined) {
       update.educationalTollbooth = req.body.educationalTollbooth;
     }
+    if (req.body.pausedAll !== undefined) update.pausedAll = req.body.pausedAll;
 
     try {
       await db

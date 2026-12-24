@@ -41,9 +41,9 @@ export function useApi() {
   );
 
   return useMemo(() => ({
-    /** Fetch the parent's global settings (disableShorts, educationalTollbooth). */
+    /** Fetch the parent's global settings (disableShorts, educationalTollbooth, pausedAll). */
     getSettings: () =>
-      request<{ disableShorts: boolean; educationalTollbooth: boolean }>('/api/settings'),
+      request<{ disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean }>('/api/settings'),
 
     /** Fetch all child profiles for the authenticated parent account. */
     getChildren: () => request<any[]>('/api/children'),

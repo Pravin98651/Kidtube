@@ -150,6 +150,7 @@ export default function App() {
   // Settings & Gamification
   const [disableShorts, setDisableShorts] = useState(false);
   const [educationalTollbooth, setEducationalTollbooth] = useState(false);
+  const [pausedAll, setPausedAll] = useState(false);
   const [videosWatchedCount, setVideosWatchedCount] = useState(0);
   const [showTollbooth, setShowTollbooth] = useState(false);
 
@@ -244,6 +245,7 @@ export default function App() {
       if (settings) {
         if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
         if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
+        if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
       }
       if (childrenData) {
         setChildren(childrenData);
@@ -423,6 +425,7 @@ export default function App() {
         if (settings) {
           if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
           if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
+          if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
         }
         if (usage) {
           setServerLocked(Boolean(usage.locked));
@@ -487,6 +490,26 @@ export default function App() {
     };
   }, [token, selectedChild?.id, api]);
 
+  // Also poll global settings while on "Who's Watching?" so Pause All locks even before picking a profile
+  useEffect(() => {
+    if (!token || selectedChild) return;
+    let cancelled = false;
+    const pollGlobal = async () => {
+      try {
+        const settings = await api.getSettings();
+        if (cancelled || !settings) return;
+        if (settings.pausedAll !== undefined) setPausedAll(Boolean(settings.pausedAll));
+        if (settings.disableShorts !== undefined) setDisableShorts(settings.disableShorts);
+        if (settings.educationalTollbooth !== undefined) setEducationalTollbooth(settings.educationalTollbooth);
+      } catch {}
+    };
+    const interval = setInterval(pollGlobal, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [token, selectedChild, api]);
+
   // SCREEN TIME TRACKING LOOP
   const timeSpentTodayRef = useRef(timeSpentToday);
   useEffect(() => {
@@ -514,7 +537,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [selectedChild?.id, api]);
 
-  const isLocked = () => serverLocked || isChildLocked(selectedChild, timeSpentToday);
+  const isLocked = () => pausedAll || serverLocked || isChildLocked(selectedChild, timeSpentToday);
 
   const handleLogin = async () => {
     if (!email || !password) return;
@@ -932,21 +955,6 @@ export default function App() {
     );
   }
 
-  // ANIMATED PROFILE SELECTOR SCREEN (with Kid-Friendly Avatars & Color Themes)
-  if (!selectedChild) {
-    return (
-      <ProfileSelector
-        profiles={children}
-        onSelect={(child) => setSelectedChild(child)}
-        onCustomize={async (childId, update) => {
-          await api.updateProfile(childId, update);
-          setChildren((prev) => prev.map((c) => (c.id === childId ? { ...c, ...update } : c)));
-        }}
-        onLogout={handleLogout}
-      />
-    );
-  }
-
   const handleOverrideUnlock = async () => {
     if (!overridePassword) return;
     try {
@@ -973,9 +981,56 @@ export default function App() {
     }
   };
 
+  // GLOBAL PAUSE ("DINNER TIME!") LOCK SCREEN ON PROFILE SELECTOR
+  if (!selectedChild && pausedAll && !overrideUnlocked) {
+    return (
+      <View style={styles.sleepContainer}>
+        <Ionicons name="restaurant" size={72} color="#F97316" style={{ marginBottom: 20 }} />
+        <Text style={styles.sleepTitle}>Dinner Time!</Text>
+        <Text style={styles.sleepSubtitle}>Your parent paused all profiles for a little break.</Text>
+        {showOverrideInput ? (
+          <View style={{ width: '80%', maxWidth: 340, marginTop: 20 }}>
+            <TextInput
+              style={styles.input}
+              placeholder="Parent Password"
+              secureTextEntry
+              value={overridePassword}
+              onChangeText={setOverridePassword}
+            />
+            <TouchableOpacity style={styles.loginBtn} onPress={handleOverrideUnlock}>
+              <Text style={styles.loginBtnText}>Unlock</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={{ marginTop: 12 }} onPress={() => setShowOverrideInput(false)}>
+              <Text style={{ textAlign: 'center', color: '#9CA3AF' }}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity style={{ marginTop: 24 }} onPress={() => setShowOverrideInput(true)}>
+            <Text style={{ textAlign: 'center', color: '#9CA3AF', fontSize: 12 }}>Parent Override</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  }
+
+  // ANIMATED PROFILE SELECTOR SCREEN (with Kid-Friendly Avatars & Color Themes)
+  if (!selectedChild) {
+    return (
+      <ProfileSelector
+        profiles={children}
+        onSelect={(child) => setSelectedChild(child)}
+        onCustomize={async (childId, update) => {
+          await api.updateProfile(childId, update);
+          setChildren((prev) => prev.map((c) => (c.id === childId ? { ...c, ...update } : c)));
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   // SLEEP / PAUSED ("DINNER TIME!") LOCK SCREEN
   if (isLocked() && !overrideUnlocked) {
-    const isPausedByParent = lockReason === 'paused' || Boolean(selectedChild.paused);
+    const isPausedByParent = pausedAll || lockReason === 'paused' || Boolean(selectedChild.paused);
     return (
       <View style={styles.sleepContainer}>
         <Ionicons
@@ -1032,15 +1087,17 @@ export default function App() {
           </View>
         ) : (
           <>
-            <TouchableOpacity
-              style={styles.switchProfileBtn}
-              onPress={() => {
-                setSelectedChild(null);
-                setOverrideUnlocked(false);
-              }}
-            >
-              <Text style={styles.switchProfileText}>Switch Profile</Text>
-            </TouchableOpacity>
+            {!isPausedByParent && (
+              <TouchableOpacity
+                style={styles.switchProfileBtn}
+                onPress={() => {
+                  setSelectedChild(null);
+                  setOverrideUnlocked(false);
+                }}
+              >
+                <Text style={styles.switchProfileText}>Switch Profile</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={{ marginTop: 20 }} onPress={() => setShowOverrideInput(true)}>
               <Text style={{ textAlign: 'center', color: '#9CA3AF', fontSize: 12 }}>Parent Override</Text>
             </TouchableOpacity>

@@ -100,6 +100,37 @@ router.get('/', authenticate, requireParentOrChild, async (req, res) => {
   }
 });
 
+// POST /api/children/pause-all — PARENT ONLY: global pause/resume for ALL child profiles
+router.post(
+  '/pause-all',
+  authenticate,
+  requireParent,
+  validateBody({ paused: strictBoolean({ required: true }) }),
+  async (req, res) => {
+    const { paused } = req.body;
+    try {
+      const userRef = db.collection('users').doc(req.user.uid);
+      const childrenSnap = await userRef.collection('children').get();
+      const batch = db.batch();
+
+      batch.set(userRef.collection('settings').doc('global'), { pausedAll: paused }, { merge: true });
+      childrenSnap.docs.forEach((doc) => {
+        batch.set(doc.ref, { paused }, { merge: true });
+      });
+
+      await batch.commit();
+      return res.status(200).json({
+        success: true,
+        paused,
+        updatedCount: childrenSnap.docs.length,
+      });
+    } catch (err) {
+      console.error('[children] pause-all error:', err.message);
+      return res.status(500).json({ error: 'Failed to update global pause state.' });
+    }
+  }
+);
+
 // POST /api/children/:childId/profile — PARENT or CHILD: customize kid-friendly avatar & color theme
 router.post(
   '/:childId/profile',

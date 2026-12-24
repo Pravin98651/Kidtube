@@ -50,8 +50,8 @@ async function apiFetch<T>(
 export const api = {
   // ─── Settings ───────────────────────────────────────────────────────────────
   settings: {
-    get: () => apiFetch<{ disableShorts: boolean; educationalTollbooth: boolean }>('/api/settings'),
-    update: (data: Partial<{ disableShorts: boolean; educationalTollbooth: boolean }>) =>
+    get: () => apiFetch<{ disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean }>('/api/settings'),
+    update: (data: Partial<{ disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean }>) =>
       apiFetch('/api/settings', { method: 'POST', body: JSON.stringify(data) }),
   },
 
@@ -78,6 +78,11 @@ export const api = {
       }),
     setPaused: (childId: string, paused: boolean) =>
       apiFetch<{ success: boolean; paused: boolean }>(`/api/children/${childId}/pause`, {
+        method: 'POST',
+        body: JSON.stringify({ paused }),
+      }),
+    setPauseAll: (paused: boolean) =>
+      apiFetch<{ success: boolean; paused: boolean; updatedCount: number }>('/api/children/pause-all', {
         method: 'POST',
         body: JSON.stringify({ paused }),
       }),

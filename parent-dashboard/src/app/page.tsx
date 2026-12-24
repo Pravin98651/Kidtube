@@ -125,6 +125,8 @@ export default function Home() {
   // ─── Global Settings ──────────────────────────────────────────────────────
   const [disableShorts, setDisableShorts] = useState(true);
   const [educationalTollbooth, setEducationalTollbooth] = useState(false);
+  const [pausedAll, setPausedAll] = useState(false);
+  const [togglingPauseAll, setTogglingPauseAll] = useState(false);
   const [devicePassword, setDevicePassword] = useState('');
   const [devicePasswordMsg, setDevicePasswordMsg] = useState<Message>({ text: '', type: '' });
 
@@ -197,6 +199,7 @@ export default function Home() {
       .then(([settings, kids, devs]) => {
         setDisableShorts(settings.disableShorts ?? true);
         setEducationalTollbooth(settings.educationalTollbooth ?? false);
+        setPausedAll(Boolean(settings.pausedAll));
         setChildren(kids);
         setDevices(devs);
       })
@@ -418,6 +421,27 @@ export default function Home() {
     }
   };
 
+  const handleTogglePauseAll = async () => {
+    setTogglingPauseAll(true);
+    const nextPaused = !pausedAll;
+    try {
+      await api.children.setPauseAll(nextPaused);
+      setPausedAll(nextPaused);
+      setChildren((prev) => prev.map((c) => ({ ...c, paused: nextPaused })));
+      setSelectedChild((prev) => (prev ? { ...prev, paused: nextPaused } : null));
+      showMessage(
+        nextPaused
+          ? 'All profiles paused! Child apps will lock within 5 seconds.'
+          : 'All profiles resumed!',
+        'success'
+      );
+    } catch (err: any) {
+      showMessage(err?.message || 'Failed to update global pause state.', 'error');
+    } finally {
+      setTogglingPauseAll(false);
+    }
+  };
+
   const handleTogglePause = async () => {
     if (!selectedChild) return;
     setTogglingPause(true);
@@ -426,7 +450,12 @@ export default function Home() {
       await api.children.setPaused(selectedChild.id, nextPaused);
       const updated = { ...selectedChild, paused: nextPaused };
       setSelectedChild(updated);
-      setChildren((prev) => prev.map((c) => (c.id === selectedChild.id ? updated : c)));
+      setChildren((prev) => {
+        const nextList = prev.map((c) => (c.id === selectedChild.id ? updated : c));
+        if (!nextPaused) setPausedAll(false);
+        else if (nextList.length > 0 && nextList.every((c) => c.paused)) setPausedAll(true);
+        return nextList;
+      });
       showMessage(nextPaused ? 'Device paused! Child app will lock within 5 seconds.' : 'Device resumed!', 'success');
     } catch (err: any) {
       showMessage(err?.message || 'Failed to update pause state.', 'error');
@@ -637,6 +666,39 @@ export default function Home() {
 
         <main className="p-6 max-w-4xl mx-auto space-y-8 pb-12">
 
+          {/* Global Pause / Dinner Time for ALL Profiles */}
+          <section className={`p-5 rounded-2xl shadow-sm border flex flex-wrap items-center justify-between gap-4 transition-colors ${
+            pausedAll
+              ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-300 dark:border-orange-800'
+              : 'bg-white dark:bg-gray-800 border-gray-100 dark:border-gray-700'
+          }`}>
+            <div>
+              <h2 className="text-lg font-semibold">
+                {pausedAll ? 'All Profiles Paused (Dinner Time!)' : 'Global Controls'}
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {pausedAll
+                  ? 'Every child profile and device is locked right now.'
+                  : 'Pause all child profiles at once across every linked device.'}
+              </p>
+            </div>
+            <button
+              onClick={handleTogglePauseAll}
+              disabled={togglingPauseAll}
+              className={`px-5 py-2.5 text-sm font-semibold rounded-lg text-white transition-colors disabled:opacity-50 ${
+                pausedAll
+                  ? 'bg-green-600 hover:bg-green-700'
+                  : 'bg-red-600 hover:bg-red-700'
+              }`}
+            >
+              {togglingPauseAll
+                ? 'Updating...'
+                : pausedAll
+                ? '▶ Resume All Profiles'
+                : '⏸ Pause All Profiles'}
+            </button>
+          </section>
+
           {/* Who's Watching */}
           <section className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
             <h2 className="text-2xl font-semibold mb-6">Who&apos;s Watching?</h2>
@@ -661,6 +723,11 @@ export default function Home() {
                       <span className="text-3xl">👦</span>
                     </div>
                     <h3 className="font-medium text-lg">{child.name}</h3>
+                    {child.paused && (
+                      <span className="mt-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">
+                        ⏸ Paused
+                      </span>
+                    )}
                     <div className="text-sm text-yellow-500 font-medium flex items-center gap-1 mt-1">
                       <span>⭐</span> {child.stars || 0}
                     </div>

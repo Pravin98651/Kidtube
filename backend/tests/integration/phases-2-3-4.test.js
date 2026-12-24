@@ -235,6 +235,19 @@ describe('Features 5–13: Usage, Cursors, Sync Jobs, Moderation, Deletion, Obse
     assert.equal(pausedStatus.body.reason, 'paused');
     assert.equal((await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/pause`, { token: FB_PARENT, body: { paused: false } })).status, 200);
 
+    // 1b. Global Pause / Resume ALL profiles
+    assert.equal((await httpRequest(server, 'POST', '/api/children/pause-all', { token: childToken, body: { paused: true } })).status, 403);
+    const pauseAllRes = await httpRequest(server, 'POST', '/api/children/pause-all', { token: FB_PARENT, body: { paused: true } });
+    assert.equal(pauseAllRes.status, 200);
+    assert.equal(pauseAllRes.body.paused, true);
+    assert.equal(pauseAllRes.body.updatedCount, 1);
+    assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: childToken })).body.pausedAll, true);
+    assert.equal((await httpRequest(server, 'GET', `/api/usage?childId=${CHILD_ID}`, { token: childToken })).body.reason, 'paused');
+    const resumeAllRes = await httpRequest(server, 'POST', '/api/children/pause-all', { token: FB_PARENT, body: { paused: false } });
+    assert.equal(resumeAllRes.status, 200);
+    assert.equal((await httpRequest(server, 'GET', '/api/settings', { token: childToken })).body.pausedAll, false);
+    assert.equal((await httpRequest(server, 'GET', `/api/usage?childId=${CHILD_ID}`, { token: childToken })).body.locked, false);
+
     // 2. +15 Bonus Minutes & Watch Request Flow
     const bonus = await httpRequest(server, 'POST', `/api/children/${CHILD_ID}/bonus`, { token: FB_PARENT, body: { minutes: 15, tzOffsetMins: 0 } });
     assert.equal(bonus.status, 200);
