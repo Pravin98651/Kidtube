@@ -4,6 +4,9 @@ const authenticate = require('../middleware/authenticate');
 const { requireParent, requireChildAccess } = require('../middleware/authorize');
 const { validateQuery, strictId } = require('../middleware/validate');
 const { computeLearningDiversity } = require('../services/intelligence');
+const { getSharedChannelVideos, setSharedChannelVideos } = require('../services/liveState');
+
+const MAX_VIDEOS_PER_CHANNEL_QUERY = 150;
 
 // GET /api/insights?childId=xxx — PARENT ONLY: educational balance & Learning Diversity Score
 router.get(
@@ -21,11 +24,25 @@ router.get(
       ]);
 
       const channelIds = subsSnap.docs.map((d) => d.id);
-      const videoSnaps = await Promise.all(
-        channelIds.map((cid) => db.collection('videos').where('channelId', '==', cid).get())
+      const videoLists = await Promise.all(
+        channelIds.map(async (cid) => {
+          const cached = getSharedChannelVideos(cid);
+          if (cached) return cached;
+          const snap = await db
+            .collection('videos')
+            .where('channelId', '==', cid)
+            .limit(MAX_VIDEOS_PER_CHANNEL_QUERY)
+            .get();
+          const lightList = snap.docs.map((d) => {
+            const { description: _desc, ...rest } = d.data();
+            return { id: d.id, ...rest };
+          });
+          setSharedChannelVideos(cid, lightList);
+          return lightList;
+        })
       );
 
-      const approvedVideos = videoSnaps.flatMap((snap) => snap.docs.map((d) => d.data()));
+      const approvedVideos = videoLists.flat();
       const childData = req.childDoc.data() || {};
       const watchedHistory = histSubSnap.empty
         ? Array.isArray(childData.history)

@@ -106,4 +106,20 @@ app.use((err, _req, res, _next) => {
 // ─── Start Server ─────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
   console.log(`✅ KidTube Backend API listening on port ${PORT}`);
+
+  // Keep-alive pinger (0 Firestore reads): pings /health every 12 min on Render
+  // Render automatically sets RENDER_EXTERNAL_URL in production.
+  const keepAliveUrl = process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (keepAliveUrl && process.env.NODE_ENV === 'production') {
+    const pingUrl = `${keepAliveUrl.replace(/\/$/, '')}/health`;
+    const timer = setInterval(() => {
+      fetch(pingUrl)
+        .then((r) => {
+          if (!r.ok) console.warn(`[keep-alive] /health returned ${r.status}`);
+        })
+        .catch((err) => console.warn('[keep-alive] ping failed:', err.message));
+    }, 12 * 60 * 1000);
+    if (typeof timer.unref === 'function') timer.unref();
+    console.log(`🏓 Keep-alive pinger active (every 12m → ${pingUrl})`);
+  }
 });

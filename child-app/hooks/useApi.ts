@@ -9,7 +9,7 @@ const BASE_URL =
  * Centralizes base URL and token management in one place.
  * Pattern: Custom Hook wrapping a Repository.
  */
-export function useApi() {
+export function useApi(onUnauthorized?: () => void) {
   const request = useCallback(
     async <T>(
       path: string,
@@ -27,6 +27,11 @@ export function useApi() {
           ...options,
           headers,
         });
+        if (res.status === 401) {
+          console.warn(`[api] ${options.method || 'GET'} ${path} → 401 (unauthorized)`);
+          onUnauthorized?.();
+          return null;
+        }
         if (!res.ok) {
           console.warn(`[api] ${options.method || 'GET'} ${path} → ${res.status}`);
           return null;
@@ -37,28 +42,52 @@ export function useApi() {
         return null;
       }
     },
-    []
+    [onUnauthorized]
   );
 
+  const liveStateEtagRef = useMemo(() => ({ value: '' }), []);
+
   return useMemo(() => ({
-    /** Single consolidated control-state endpoint (settings + children + usage) with ETag support. */
-    getLiveState: (childId?: string, tzOffsetMins = new Date().getTimezoneOffset()) => {
+    /** Single consolidated control-state endpoint (settings + children + usage) with ETag (304) support. */
+    getLiveState: async (childId?: string, tzOffsetMins = new Date().getTimezoneOffset()) => {
       const qs = new URLSearchParams({ tzOffsetMins: String(tzOffsetMins) });
       if (childId) qs.set('childId', childId);
-      return request<{
-        version: number;
-        settings: { disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean };
-        children: any[];
-        usage?: {
-          date: string;
-          totalWatchSeconds: number;
-          totalWatchMins: number;
-          paused?: boolean;
-          pausedAll?: boolean;
-          locked: boolean;
-          reason: string | null;
+      try {
+        const token = await AsyncStorage.getItem('kidtube_token');
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(liveStateEtagRef.value ? { 'If-None-Match': liveStateEtagRef.value } : {}),
         };
-      }>(`/api/live-state?${qs.toString()}`);
+        const res = await fetch(`${BASE_URL}/api/live-state?${qs.toString()}`, { headers });
+        if (res.status === 304) {
+          return { notModified: true as const };
+        }
+        if (res.status === 401) {
+          onUnauthorized?.();
+          return null;
+        }
+        if (!res.ok) return null;
+        const etag = res.headers.get('etag');
+        if (etag) liveStateEtagRef.value = etag;
+        return (await res.json()) as {
+          version: number;
+          settings: { disableShorts: boolean; educationalTollbooth: boolean; pausedAll?: boolean };
+          children: any[];
+          usage?: {
+            date: string;
+            totalWatchSeconds: number;
+            totalWatchMins: number;
+            paused?: boolean;
+            pausedAll?: boolean;
+            locked: boolean;
+            reason: string | null;
+          };
+        };
+      } catch (err) {
+        console.error('[api] network error on /api/live-state:', err);
+        return null;
+      }
     },
 
     /** Fetch the parent's global settings (disableShorts, educationalTollbooth, pausedAll). */

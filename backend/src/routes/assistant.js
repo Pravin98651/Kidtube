@@ -4,6 +4,9 @@ const authenticate = require('../middleware/authenticate');
 const { requireParent, requireChildAccess } = require('../middleware/authorize');
 const { validateBody, strictId, strictString } = require('../middleware/validate');
 const { computeLearningDiversity } = require('../services/intelligence');
+const { getSharedChannelVideos, setSharedChannelVideos } = require('../services/liveState');
+
+const MAX_VIDEOS_PER_CHANNEL_QUERY = 150;
 
 /**
  * POST /api/assistant/ask — PARENT ONLY (Feature 12: Grounded AI Parent Assistant).
@@ -41,12 +44,26 @@ router.post(
         : histSubSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const recentUsage = usageSnap.docs.map((d) => d.data());
 
-      // Collect video docs for moderation/intelligence summaries
+      // Collect video docs via SHARED per-channel cache (capped per channel on cold miss)
       const channelIds = subscriptions.map((s) => s.channelId || s.id);
-      const videoSnaps = await Promise.all(
-        channelIds.map((cid) => db.collection('videos').where('channelId', '==', cid).get())
+      const videoLists = await Promise.all(
+        channelIds.map(async (cid) => {
+          const cached = getSharedChannelVideos(cid);
+          if (cached) return cached;
+          const snap = await db
+            .collection('videos')
+            .where('channelId', '==', cid)
+            .limit(MAX_VIDEOS_PER_CHANNEL_QUERY)
+            .get();
+          const lightList = snap.docs.map((d) => {
+            const { description: _desc, ...rest } = d.data();
+            return { id: d.id, ...rest };
+          });
+          setSharedChannelVideos(cid, lightList);
+          return lightList;
+        })
       );
-      const approvedVideos = videoSnaps.flatMap((snap) => snap.docs.map((d) => d.data()));
+      const approvedVideos = videoLists.flat();
       const flaggedVideos = approvedVideos.filter(
         (v) => v.moderation && (v.moderation.status === 'needs_review' || v.moderation.status === 'high_risk')
       );

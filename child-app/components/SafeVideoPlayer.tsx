@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
-import { View, StyleSheet, useWindowDimensions, Platform, TouchableOpacity } from 'react-native';
+import { View, StyleSheet, useWindowDimensions, Platform, TouchableOpacity, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import YoutubePlayer, { YoutubeIframeRef } from 'react-native-youtube-iframe';
 import { isAllowedYoutubeEmbedUrl } from '../utils/videoHelpers';
@@ -27,15 +27,27 @@ export default function SafeVideoPlayer({
   const [playing, setPlaying] = useState(Platform.OS === 'web' ? autoplay : false);
   const [ended, setEnded] = useState(false);
   const [isReady, setIsReady] = useState(false);
+  const [playerKey, setPlayerKey] = useState(0);
+  const [crashed, setCrashed] = useState(false);
   const playerRef = useRef<YoutubeIframeRef>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const { width, height } = useWindowDimensions();
 
-  // Reset state when switching videoId
+  // Reset state cleanly when switching videoId
   useEffect(() => {
     setEnded(false);
-    setPlaying(Platform.OS === 'web' ? autoplay : isReady && autoplay);
-  }, [videoId, autoplay, isReady]);
+    setCrashed(false);
+    setIsReady(Platform.OS === 'web');
+    setPlaying(Platform.OS === 'web' ? autoplay : false);
+  }, [videoId, autoplay]);
+
+  // Recover automatically if Android WebView renderer crashes (prevents permanent black screen)
+  const recoverPlayer = useCallback(() => {
+    setCrashed(false);
+    setIsReady(false);
+    setPlaying(false);
+    setPlayerKey((k) => k + 1);
+  }, []);
 
   // Sync play/pause & mute commands to the native web iframe via YouTube JS API
   useEffect(() => {
@@ -63,6 +75,7 @@ export default function SafeVideoPlayer({
 
   const onNativeReady = useCallback(() => {
     setIsReady(true);
+    setCrashed(false);
     if (autoplay) {
       setPlaying(true);
     }
@@ -95,11 +108,12 @@ export default function SafeVideoPlayer({
   };
 
   // Strict WebView navigation blocker for Android/iOS:
-  // Blocks "Watch on YouTube", YouTube logo links, Share, More videos,
+  // Blocks TOP-FRAME navigation to "Watch on YouTube", YouTube logo links, Share, More videos,
   // end-screen related videos, and external intents (vnd.youtube://, intent://).
-  // Allows ONLY the player host page and the current video's embed URL.
+  // Allows sub-frame media/seek/segment requests so skipping to the middle NEVER stalls or buffers forever.
   const handleShouldStartLoad = useCallback(
-    (request: { url?: string; mainDocumentURL?: string }) => {
+    (request: { url?: string; mainDocumentURL?: string; isTopFrame?: boolean }) => {
+      if (request.isTopFrame === false) return true;
       const url = request.mainDocumentURL || request.url || '';
       return isAllowedYoutubeEmbedUrl(url, videoId);
     },
@@ -177,8 +191,16 @@ export default function SafeVideoPlayer({
           allowFullScreen
           title="YouTube video player"
         />
+      ) : crashed ? (
+        <TouchableOpacity activeOpacity={0.9} onPress={recoverPlayer} style={styles.endScreenBlocker}>
+          <View style={styles.replayBadge}>
+            <Ionicons name="refresh" size={28} color="#FFFFFF" />
+          </View>
+          <Text style={styles.retryText}>Tap to reload video</Text>
+        </TouchableOpacity>
       ) : (
         <YoutubePlayer
+          key={`${videoId}-${playerKey}`}
           ref={playerRef}
           height={playerHeight}
           width={playerWidth}
@@ -188,6 +210,9 @@ export default function SafeVideoPlayer({
           forceAndroidAutoplay={true}
           onReady={onNativeReady}
           onChangeState={onStateChange}
+          onError={() => {
+            setCrashed(true);
+          }}
           initialPlayerParams={{
             rel: false,
             modestbranding: true,
@@ -197,16 +222,33 @@ export default function SafeVideoPlayer({
             loop: vertical,
           }}
           webViewProps={{
+            javaScriptEnabled: true,
+            domStorageEnabled: true,
+            cacheEnabled: true,
+            allowsInlineMediaPlayback: true,
+            mediaPlaybackRequiresUserAction: false,
+            androidLayerType: 'hardware',
+            renderToHardwareTextureAndroid: true,
+            mixedContentMode: 'compatibility',
             setSupportMultipleWindows: false,
             allowsFullscreenVideo: true,
             originWhitelist: [
               'https://lonelycpp.github.io',
               'https://www.youtube.com',
               'https://www.youtube-nocookie.com',
+              'https://*.googlevideo.com',
+              'https://*.ytimg.com',
               'about:blank',
             ],
             onShouldStartLoadWithRequest: handleShouldStartLoad,
             onOpenWindow: () => {},
+            onRenderProcessGone: () => {
+              recoverPlayer();
+              return true;
+            },
+            onContentProcessDidTerminate: () => {
+              recoverPlayer();
+            },
             injectedJavaScriptBeforeContentLoaded: blockRedirectsScript,
             injectedJavaScript: blockRedirectsScript,
           }}
@@ -330,5 +372,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.45)',
+  },
+  retryText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 10,
   },
 });

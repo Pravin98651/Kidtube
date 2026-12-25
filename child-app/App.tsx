@@ -15,6 +15,8 @@ import {
   ScrollView,
   LayoutChangeEvent,
   ViewToken,
+  BackHandler,
+  AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
@@ -162,6 +164,7 @@ export default function App() {
 
   // Navigation & Player State
   const [activeVideo, setActiveVideo] = useState<Video | null>(null);
+  const [showDescription, setShowDescription] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [subsChannelFilter, setSubsChannelFilter] = useState<string>('All');
   const [currentTab, setCurrentTab] = useState<TabName>('Home');
@@ -208,26 +211,92 @@ export default function App() {
   const [watchRequestSent, setWatchRequestSent] = useState(false);
   const prevPauseStateRef = useRef(false);
   const pausedAllRef = useRef(false);
+  const serverLockedRef = useRef(false);
+  const overrideUnlockedRef = useRef(false);
   useEffect(() => {
     pausedAllRef.current = pausedAll;
   }, [pausedAll]);
+  useEffect(() => {
+    serverLockedRef.current = serverLocked;
+  }, [serverLocked]);
+  useEffect(() => {
+    overrideUnlockedRef.current = overrideUnlocked;
+  }, [overrideUnlocked]);
   const [playlists, setPlaylists] = useState<Array<{ id: string; name: string; videoIds: string[] }>>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
 
   const baseUrl = process.env.EXPO_PUBLIC_BACKEND_URL || 'https://kidtube-almy.onrender.com';
-  const api = useApi();
 
-  // INITIAL LOAD
+  // Only log out on explicit HTTP 401 (never on transient network/500 errors)
+  const handleUnauthorized = useCallback(() => {
+    Promise.all([
+      AsyncStorage.removeItem('kidtube_token'),
+      AsyncStorage.removeItem('kidtube_email'),
+      AsyncStorage.removeItem('kidtube_cached_children'),
+    ]).catch(() => {});
+    setToken(null);
+    setSelectedChild(null);
+    setServerLocked(false);
+  }, []);
+
+  const api = useApi(handleUnauthorized);
+
+  // Reset description drawer whenever switching videos
+  useEffect(() => {
+    setShowDescription(false);
+  }, [activeVideo?.videoId]);
+
+  // Android hardware Back button: navigate within the app instead of exiting or resetting session
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showOverrideInput) {
+        setShowOverrideInput(false);
+        return true;
+      }
+      if (activeVideo) {
+        setActiveVideo(null);
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery('');
+        return true;
+      }
+      if (currentTab !== 'Home') {
+        setCurrentTab('Home');
+        setPlayingShortId(null);
+        return true;
+      }
+      const isPausedNow = Boolean(pausedAll || lockReason === 'paused' || selectedChild?.paused);
+      if (selectedChild && !isPausedNow) {
+        setSelectedChild(null);
+        setOverrideUnlocked(false);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [showOverrideInput, activeVideo, searchOpen, currentTab, selectedChild, pausedAll, lockReason]);
+
+  // INITIAL LOAD (hydrate cached profiles immediately so session persists even offline)
   useEffect(() => {
     const checkTokenAndTheme = async () => {
-      const [storedToken, storedEmail, storedTheme] = await Promise.all([
+      const [storedToken, storedEmail, storedTheme, cachedChildren] = await Promise.all([
         AsyncStorage.getItem('kidtube_token'),
         AsyncStorage.getItem('kidtube_email'),
         AsyncStorage.getItem('kidtube_theme'),
+        AsyncStorage.getItem('kidtube_cached_children'),
       ]);
       if (storedToken) setToken(storedToken);
       if (storedEmail) setEmail(storedEmail);
       if (storedTheme === 'dark') setDarkMode(true);
+      if (cachedChildren) {
+        try {
+          const parsed = JSON.parse(cachedChildren);
+          if (Array.isArray(parsed)) setChildren(parsed);
+        } catch {}
+      }
     };
     checkTokenAndTheme();
   }, []);
@@ -255,9 +324,10 @@ export default function App() {
       }
       if (childrenData) {
         setChildren(childrenData);
-      } else {
-        handleLogout();
+        AsyncStorage.setItem('kidtube_cached_children', JSON.stringify(childrenData)).catch(() => {});
       }
+      // NOTE: Do NOT log out if childrenData is null (could be offline / 500 / quota error).
+      // Explicit 401 responses are already handled by handleUnauthorized passed to useApi().
     };
     fetchInitialData();
   }, [token]);
@@ -499,7 +569,9 @@ export default function App() {
       try {
         const live = await api.getLiveState(selectedChild.id);
         if (cancelled) return;
-        if (live) {
+        if (live && 'notModified' in live) {
+          // 304 Not Modified — 0 Firestore reads & nothing changed!
+        } else if (live) {
           applyLiveState(live.settings, live.usage);
         } else {
           // Graceful fallback if deployed backend lacks /api/live-state
@@ -541,10 +613,17 @@ export default function App() {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
+    const appStateSub =
+      Platform.OS !== 'web'
+        ? AppState.addEventListener('change', (nextState) => {
+            if (nextState === 'active') silentSync(true);
+          })
+        : null;
     return () => {
       cancelled = true;
       if (es) es.close();
       clearInterval(interval);
+      if (appStateSub) appStateSub.remove();
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
@@ -559,6 +638,7 @@ export default function App() {
       if (Platform.OS === 'web' && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const live = await api.getLiveState();
+        if (live && 'notModified' in live) return;
         const settings = live?.settings || (await api.getSettings());
         if (cancelled || !settings) return;
         if (settings.pausedAll !== undefined) {
@@ -581,10 +661,17 @@ export default function App() {
     }
 
     const interval = setInterval(pollGlobal, es ? 30000 : 15000);
+    const appStateSub =
+      Platform.OS !== 'web'
+        ? AppState.addEventListener('change', (nextState) => {
+            if (nextState === 'active') pollGlobal();
+          })
+        : null;
     return () => {
       cancelled = true;
       if (es) es.close();
       clearInterval(interval);
+      if (appStateSub) appStateSub.remove();
     };
   }, [token, selectedChild, api, baseUrl]);
 
@@ -598,6 +685,9 @@ export default function App() {
     if (!selectedChild) return;
     const childId = selectedChild.id;
     const interval = setInterval(() => {
+      // Do not burn screen-time while paused/locked (unless overridden) or when app is backgrounded
+      if ((pausedAllRef.current || serverLockedRef.current) && !overrideUnlockedRef.current) return;
+      if (Platform.OS !== 'web' && AppState.currentState !== 'active') return;
       const next = timeSpentTodayRef.current + 1;
       timeSpentTodayRef.current = next;
       setTimeSpentToday(next);
@@ -915,6 +1005,7 @@ export default function App() {
           {isPlaying ? (
             <View style={styles.shortPlayerWrapper}>
               <SafeVideoPlayer
+                key={video.videoId}
                 videoId={video.videoId}
                 autoplay={true}
                 vertical={true}
@@ -987,6 +1078,7 @@ export default function App() {
     await Promise.all([
       AsyncStorage.removeItem('kidtube_token'),
       AsyncStorage.removeItem('kidtube_email'),
+      AsyncStorage.removeItem('kidtube_cached_children'),
     ]);
     setToken(null);
     setSelectedChild(null);
@@ -1446,16 +1538,45 @@ export default function App() {
 
         <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
           <View style={[styles.watchDetails, { borderBottomColor: theme.border }]}>
-            <View style={styles.watchTitleRow}>
+            <TouchableOpacity
+              style={styles.watchTitleRow}
+              onPress={() => setShowDescription((prev) => !prev)}
+              activeOpacity={0.75}
+              accessibilityLabel="Toggle video description"
+            >
               <Text style={[styles.watchTitle, { color: theme.text }]}>{activeVideo.title}</Text>
-              <TouchableOpacity onPress={() => setActiveVideo(null)} style={styles.watchCloseBtn}>
-                <Ionicons name="chevron-down" size={22} color={theme.text} />
-              </TouchableOpacity>
-            </View>
+              <View style={styles.watchCloseBtn}>
+                <Ionicons
+                  name={showDescription ? 'chevron-up' : 'chevron-down'}
+                  size={22}
+                  color={theme.text}
+                />
+              </View>
+            </TouchableOpacity>
 
             <Text style={[styles.watchMeta, { color: theme.subText }]}>
               {formatRelativeTime(activeVideo.publishedAt)}
             </Text>
+
+            {showDescription && (
+              <View
+                style={{
+                  marginTop: 8,
+                  marginBottom: 10,
+                  padding: 12,
+                  borderRadius: 10,
+                  backgroundColor: theme.pillBg,
+                }}
+              >
+                <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13, marginBottom: 4 }}>
+                  {activeVideo.channelTitle}
+                </Text>
+                <Text style={{ color: theme.subText, fontSize: 12, lineHeight: 18 }}>
+                  {(activeVideo as any).description ||
+                    `Approved safe video from ${activeVideo.channelTitle}. Published ${formatRelativeTime(activeVideo.publishedAt)}.`}
+                </Text>
+              </View>
+            )}
 
             <View style={styles.watchChannelRow}>
               <Image
@@ -1491,6 +1612,14 @@ export default function App() {
                 <Text style={[styles.watchActionText, { color: isLiked ? theme.pillActiveText : theme.text }]}>
                   {isLiked ? 'Liked' : 'Like'}
                 </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.watchActionPill, { backgroundColor: theme.pillBg }]}
+                onPress={() => setActiveVideo(null)}
+              >
+                <Ionicons name="arrow-back" size={16} color={theme.text} />
+                <Text style={[styles.watchActionText, { color: theme.text }]}>Back</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
